@@ -1,0 +1,215 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Data;
+using PromptVault.Data.Entities;
+using System.Security.Claims;
+
+namespace PromptVault.Api.Controllers.Admin;
+
+/// <summary>
+/// Admin endpoints for managing moderation flags
+/// </summary>
+[ApiController]
+[Route("api/v1/admin/flags")]
+[Authorize(Roles = "Admin,Moderator")]
+public class AdminFlagsController : ControllerBase
+{
+    private readonly PromptVaultDbContext _context;
+    private readonly ILogger<AdminFlagsController> _logger;
+
+    public AdminFlagsController(
+        PromptVaultDbContext context,
+        ILogger<AdminFlagsController> logger)
+    {
+        _context = context;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Get all moderation flags with filtering
+    /// </summary>
+    /// <param name="status">Filter by status: pending, reviewed, dismissed</param>
+    /// <param name="page">Page number (1-based)</param>
+    /// <param name="pageSize">Items per page (max 100)</param>
+    [HttpGet]
+    [ProducesResponseType(typeof(FlagListResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<FlagListResponse>> GetFlags(
+        [FromQuery] string status = "pending",
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20)
+    {
+        if (page < 1) page = 1;
+        if (pageSize < 1) pageSize = 20;
+        if (pageSize > 100) pageSize = 100;
+
+        var query = _context.ModerationFlags
+            .Include(f => f.ReportedByUser)
+            .Include(f => f.ReviewedByUser)
+            .Include(f => f.Prompt)
+            .Include(f => f.Comment)
+            .AsNoTracking();
+
+        // Filter by status
+        if (!status.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query.Where(f => f.Status.ToLower() == status.ToLower());
+        }
+
+        // Get total count
+        var totalCount = await query.CountAsync();
+
+        // Get paginated results
+        var flags = await query
+            .OrderByDescending(f => f.CreatedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(f => new FlagDetailResponse
+            {
+                Id = f.Id,
+                TargetType = f.PromptId != null ? "prompt" : "comment",
+                TargetId = (f.PromptId ?? f.CommentId ?? Guid.Empty).ToString(),
+                TargetTitle = f.Prompt != null ? f.Prompt.Title : "Comment",
+                Reason = f.Reason,
+                Details = f.Details,
+                Status = f.Status,
+                ReportedBy = f.ReportedByUser != null ? (f.ReportedByUser.Email ?? "Unknown") : "Unknown",
+                ReportedAt = f.CreatedAt,
+                ReviewedBy = f.ReviewedByUser != null ? f.ReviewedByUser.Email : null,
+                ReviewedAt = f.ReviewedAt,
+                ResolutionNotes = f.ResolutionNotes
+            })
+            .ToListAsync();
+
+        var response = new FlagListResponse
+        {
+            Flags = flags,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize,
+            TotalPages = (int)Math.Ceiling(totalCount / (double)pageSize)
+        };
+
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// Review a flag (mark as reviewed or dismissed)
+    /// </summary>
+    /// <param name="id">Flag ID</param>
+    /// <param name="request">Review details</param>
+    [HttpPut("{id:guid}/review")]
+    [ProducesResponseType(typeof(ReviewFlagResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ReviewFlagResponse>> ReviewFlag(
+        Guid id,
+        [FromBody] ReviewFlagRequest request)
+    {
+        var reviewerId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        
+        if (string.IsNullOrEmpty(reviewerId))
+        {
+            return Unauthorized(new { message = "User not authenticated" });
+        }
+
+        var flag = await _context.ModerationFlags.FindAsync(id);
+        
+        if (flag == null)
+        {
+            return NotFound(new { message = "Flag not found" });
+        }
+
+        if (flag.Status != "pending")
+        {
+            return BadRequest(new { message = $"Flag already {flag.Status}" });
+        }
+
+        // Validate action
+        if (!new[] { "reviewed", "dismissed" }.Contains(request.Action.ToLower()))
+        {
+            return BadRequest(new { message = "Action must be 'reviewed' or 'dismissed'" });
+        }
+
+        // Update flag
+        flag.Status = request.Action.ToLower();
+        flag.ReviewedByUserId = reviewerId;
+        flag.ReviewedAt = DateTime.UtcNow;
+        flag.ResolutionNotes = request.ResolutionNotes;
+
+        await _context.SaveChangesAsync();
+
+        // Log moderation action
+        var moderationAction = new ModerationAction
+        {
+            Id = Guid.NewGuid(),
+            ActionType = "resolve_flag",
+            TargetType = "flag",
+            TargetId = id.ToString(),
+            TargetTitle = $"Flag on {(flag.PromptId != null ? "prompt" : "comment")}",
+            PerformedByUserId = reviewerId,
+            PerformedAt = DateTime.UtcNow,
+            Reason = $"Flag {request.Action}: {request.ResolutionNotes}"
+        };
+
+        _context.ModerationActions.Add(moderationAction);
+        await _context.SaveChangesAsync();
+
+        _logger.LogInformation(
+            "User {ReviewerId} {Action} flag {FlagId}",
+            reviewerId, request.Action, id
+        );
+
+        var response = new ReviewFlagResponse
+        {
+            FlagId = id,
+            Status = flag.Status,
+            ReviewedBy = reviewerId,
+            ReviewedAt = flag.ReviewedAt.Value,
+            Message = $"Flag successfully {request.Action}"
+        };
+
+        return Ok(response);
+    }
+}
+
+// DTOs
+public class FlagDetailResponse
+{
+    public string Id { get; set; } = string.Empty;
+    public string TargetType { get; set; } = string.Empty; // "prompt" or "comment"
+    public string TargetId { get; set; } = string.Empty;
+    public string TargetTitle { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public string? Details { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public string ReportedBy { get; set; } = string.Empty;
+    public DateTime ReportedAt { get; set; }
+    public string? ReviewedBy { get; set; }
+    public DateTime? ReviewedAt { get; set; }
+    public string? ResolutionNotes { get; set; }
+}
+
+public class FlagListResponse
+{
+    public List<FlagDetailResponse> Flags { get; set; } = new();
+    public int TotalCount { get; set; }
+    public int Page { get; set; }
+    public int PageSize { get; set; }
+    public int TotalPages { get; set; }
+}
+
+public class ReviewFlagRequest
+{
+    public string Action { get; set; } = string.Empty; // "reviewed" or "dismissed"
+    public string? ResolutionNotes { get; set; }
+}
+
+public class ReviewFlagResponse
+{
+    public Guid FlagId { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime ReviewedAt { get; set; }
+    public string Message { get; set; } = string.Empty;
+}

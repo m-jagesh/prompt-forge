@@ -1,0 +1,97 @@
+/* MentionInput Styles */
+/* FEATURE_026: User mentions styling */
+
+.mention-input-wrapper {
+  width: 100%;
+}
+
+.mentions-input {
+  width: 100%;
+}
+
+.mentions-input__control {
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius);
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: inherit;
+  padding: 8px 12px;
+  transition: border-color 0.2s;
+}
+
+.mentions-input__control:focus-within {
+  outline: none;
+  border-color: hsl(var(--ring));
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.2);
+}
+
+.mentions-input__highlighter {
+  padding: 8px 12px;
+  border: 1px solid transparent;
+}
+
+.mentions-input__input {
+  padding: 8px 12px !important;
+  border: 0 !important;
+  outline: none !important;
+  background: transparent !important;
+  color: hsl(var(--foreground)) !important;
+  font-family: inherit !important;
+  font-size: 14px !important;
+  line-height: 1.5 !important;
+  resize: vertical;
+}
+
+.mentions-input__input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.mentions-input__suggestions__list {
+  background-color: hsl(var(--popover)) !important;
+  border: 1px solid hsl(var(--border)) !important;
+  border-radius: var(--radius);
+  box-shadow:
+    0 4px 6px -1px rgb(0 0 0 / 0.1),
+    0 2px 4px -2px rgb(0 0 0 / 0.1);
+  max-height: 200px;
+  overflow-y: auto;
+  z-index: 50;
+}
+
+.mentions-input__suggestions__item {
+  padding: 8px 12px !important;
+  border-bottom: 1px solid hsl(var(--border)) !important;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.mentions-input__suggestions__item:last-child {
+  border-bottom: none !important;
+}
+
+.mentions-input__suggestions__item--focused {
+  background-color: hsl(var(--accent)) !important;
+  color: hsl(var(--accent-foreground)) !important;
+}
+
+.mentions-input__suggestions__item:hover {
+  background-color: hsl(var(--accent)) !important;
+}
+
+/* Mention highlighting in textarea */
+.mention {
+  color: hsl(var(--primary));
+  background-color: hsl(var(--primary) / 0.1);
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+/* Dark mode adjustments */
+@media (prefers-color-scheme: dark) {
+  .mentions-input__suggestions__list {
+    background-color: hsl(var(--popover));
+    border-color: hsl(var(--border));
+  }
+}

@@ -1,0 +1,77 @@
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Infrastructure.Persistence;
+using PromptVault.Domain.Aggregates.Moderation;
+using PromptVault.Domain.Repositories;
+using PromptVault.Domain.ValueObjects;
+
+namespace PromptVault.Infrastructure.Persistence.Repositories;
+
+/// <summary>
+/// Repository implementation for UserSuspension aggregate.
+/// </summary>
+public class UserSuspensionRepository : IUserSuspensionRepository
+{
+    private readonly PromptVaultDbContext _context;
+
+    public UserSuspensionRepository(PromptVaultDbContext context)
+    {
+        _context = context;
+    }
+
+    public async Task<UserSuspension> AddAsync(UserSuspension suspension, CancellationToken cancellationToken = default)
+    {
+        _context.UserSuspensions.Add(suspension);
+        await _context.SaveChangesAsync(cancellationToken);
+        return suspension;
+    }
+
+    public async Task UpdateAsync(UserSuspension suspension, CancellationToken cancellationToken = default)
+    {
+        _context.UserSuspensions.Update(suspension);
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<UserSuspension?> GetByIdAsync(Guid suspensionId, CancellationToken cancellationToken = default)
+    {
+        return await _context.UserSuspensions
+            .FirstOrDefaultAsync(s => s.Id == suspensionId, cancellationToken);
+    }
+
+    public async Task<List<UserSuspension>> GetActiveSuspensionsByUserIdAsync(UserId userId, CancellationToken cancellationToken = default)
+    {
+        return await _context.UserSuspensions
+            .Where(s => s.UserId == userId && s.IsActive)
+            .OrderByDescending(s => s.SuspendedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<List<UserSuspension>> GetSuspensionHistoryByUserIdAsync(UserId userId, CancellationToken cancellationToken = default)
+    {
+        return await _context.UserSuspensions
+            .Where(s => s.UserId == userId)
+            .OrderByDescending(s => s.SuspendedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<bool> IsUserSuspendedAsync(UserId userId, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        return await _context.UserSuspensions
+            .AnyAsync(s =>
+                s.UserId == userId &&
+                s.IsActive &&
+                (s.ExpiresAt == null || s.ExpiresAt > now),
+                cancellationToken);
+    }
+
+    public async Task<List<UserSuspension>> GetExpiredActiveSuspensionsAsync(CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        return await _context.UserSuspensions
+            .Where(s =>
+                s.IsActive &&
+                s.ExpiresAt != null &&
+                s.ExpiresAt <= now)
+            .ToListAsync(cancellationToken);
+    }
+}

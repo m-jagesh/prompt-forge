@@ -1,0 +1,82 @@
+@model PromptVault.Application.DTOs.VoteMilestoneModel
+
+<h2>🎉 Your Prompt Reached @Model.Milestone Upvotes!</h2>
+
+<p>
+    Hi @Model.UserName,
+</p>
+
+<p>
+    Great news! Your prompt "<strong>@Model.PromptTitle</strong>" has reached an impressive milestone 
+    of <strong>@Model.TotalVotes upvotes</strong>. 
+</p>
+
+@if (Model.Milestone == 5)
+{
+    <p>
+        Your first milestone! This is just the beginning. Keep creating quality prompts and engaging with the community!
+    </p>
+}
+else if (Model.Milestone == 25)
+{
+    <p>
+        You're building momentum! Your prompt is resonating with the community. 
+        This level of engagement shows real value in what you're sharing.
+    </p>
+}
+else if (Model.Milestone == 100)
+{
+    <p>
+        Incredible achievement! Breaking 100 upvotes means your prompt is truly exceptional. 
+        You're making a significant impact on the PromptVault community!
+    </p>
+}
+else if (Model.Milestone == 500)
+{
+    <p>
+        Outstanding! Only the top 1% of prompts reach 500 upvotes. 
+        You're officially a PromptVault superstar! 🌟
+    </p>
+}
+else
+{
+    <p>
+        This milestone represents the quality and value your prompt brings to the community. 
+        Thank you for your contribution!
+    </p>
+}
+
+<div style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 20px; margin: 25px 0; border-radius: 6px; text-align: center;">
+    <p style="margin: 0; font-size: 18px; color: #166534; font-weight: 600;">
+        🏆 @Model.TotalVotes Total Upvotes
+    </p>
+    <p style="margin: 5px 0 0 0; font-size: 14px; color: #16a34a;">
+        Milestone: @Model.Milestone upvotes achieved
+    </p>
+</div>
+
+<div class="text-center">
+    <a href="@Model.PromptUrl" class="button">View Your Prompt</a>
+</div>
+
+<hr class="divider" />
+
+<p>
+    <strong>Keep the momentum going:</strong>
+</p>
+
+<ul style="color: #4b5563; line-height: 1.8; margin-left: 20px;">
+    <li><strong>Share your success:</strong> Let your network know about your popular prompt</li>
+    <li><strong>Engage with comments:</strong> Reply to users who comment on your prompt</li>
+    <li><strong>Create more prompts:</strong> Your expertise is valued—share more of your knowledge</li>
+    <li><strong>Help others:</strong> Rate and comment on other prompts in the community</li>
+</ul>
+
+<p class="text-muted">
+    The more you engage, the more the community grows. Thank you for being an important part of PromptVault!
+</p>
+
+<p>
+    Congratulations again! 🚀<br>
+    <em>The PromptVault Team</em>
+</p>

@@ -1,0 +1,369 @@
+using PromptVault.Core.Interfaces.Services;
+using System.Collections.Concurrent;
+using Microsoft.AspNetCore.Identity;
+using PromptVault.Api.Infrastructure.AuditLogger;
+using PromptVault.Api.Infrastructure.Email;
+using PromptVault.Api.Infrastructure.Metrics;
+using PromptVault.Infrastructure.Persistence.Legacy.Entities;
+
+namespace PromptVault.Api.Services;
+
+/// <summary>
+/// Email verification service implementation with token generation, validation, and rate limiting using primary constructor pattern
+/// </summary>
+/// <param name="userManager">User manager for user operations</param>
+/// <param name="emailSender">Email sender for sending verification emails</param>
+/// <param name="auditLogger">Audit logger for security events</param>
+/// <param name="metricsRegistry">Metrics registry for performance tracking</param>
+/// <param name="configuration">Configuration provider for settings</param>
+/// <param name="logger">Logger for diagnostic messages</param>
+public class EmailVerificationService(
+    UserManager<ApplicationUser> userManager,
+    IEmailSender emailSender,
+    IAuditLogger auditLogger,
+    IMetricsRegistry metricsRegistry,
+    IConfiguration configuration,
+    ILogger<EmailVerificationService> logger) : IEmailVerificationService
+{
+    // Rate limiting: track resend attempts per email (email -> list of attempt timestamps)
+    private static readonly ConcurrentDictionary<string, List<DateTime>> _resendAttempts = new();
+    private const int MaxResendAttemptsPerHour = 3;
+    private static readonly TimeSpan ResendWindow = TimeSpan.FromHours(1);
+
+    public async Task<bool> SendVerificationEmailAsync(
+        ApplicationUser user,
+        CancellationToken cancellationToken = default
+    )
+    {
+        try
+        {
+            // Generate email confirmation token using Identity's built-in provider
+            var token = await userManager.GenerateEmailConfirmationTokenAsync(user);
+
+            // Build verification link (frontend URL)
+            var frontendUrl = configuration["Frontend:BaseUrl"] ?? "http://localhost:5173";
+            var verificationLink =
+                $"{frontendUrl}/verify-email?userId={Uri.EscapeDataString(user.Id)}&token={Uri.EscapeDataString(token)}";
+
+            // Send email using template
+            var emailBody = BuildVerificationEmailHtml(
+                user.DisplayName ?? user.Email ?? "User",
+                verificationLink
+            );
+
+            await emailSender.SendAsync(
+                user.Email!,
+                "Verify Your Email - PromptVault",
+                emailBody,
+                cancellationToken
+            );
+
+            logger.LogInformation(
+                "Verification email sent to user {UserId} ({Email})",
+                user.Id,
+                user.Email
+            );
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to send verification email to user {UserId}", user.Id);
+            return false;
+        }
+    }
+
+    public async Task<(bool Success, string? ErrorCode, string? ErrorMessage)> VerifyEmailAsync(
+        string userId,
+        string token,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var user = await userManager.FindByIdAsync(userId);
+
+        if (user == null)
+        {
+            await auditLogger.LogAsync(
+                "EmailVerificationFailed",
+                userId: null,
+                sessionId: null,
+                promptId: null,
+                metadata: new { userId, reason = "UserNotFound" },
+                ipAddress: null,
+                ct: cancellationToken
+            );
+            metricsRegistry.IncrementVerificationCounter("user_not_found");
+            return (false, "USER_NOT_FOUND", "User not found");
+        }
+
+        // Check if already verified (idempotent - FR-002)
+        if (user.EmailConfirmed)
+        {
+            logger.LogInformation("User {UserId} email already verified (idempotent)", userId);
+            await auditLogger.LogAsync(
+                "EmailAlreadyVerified",
+                userId,
+                sessionId: null,
+                promptId: null,
+                metadata: new { email = user.Email },
+                ipAddress: null,
+                ct: cancellationToken
+            );
+            return (true, null, "Email already verified");
+        }
+
+        // Validate token
+        var result = await userManager.ConfirmEmailAsync(user, token);
+
+        if (!result.Succeeded)
+        {
+            var errors = string.Join(", ", result.Errors.Select(e => e.Description));
+
+            // Check if token expired
+            var isExpired = result.Errors.Any(e =>
+                e.Code.Contains("InvalidToken") || e.Description.Contains("invalid")
+            );
+            var errorCode = isExpired ? "VERIFICATION_EXPIRED" : "INVALID_TOKEN";
+
+            await auditLogger.LogAsync(
+                "EmailVerificationFailed",
+                userId,
+                sessionId: null,
+                promptId: null,
+                metadata: new
+                {
+                    email = user.Email,
+                    errorCode,
+                    errors,
+                },
+                ipAddress: null,
+                ct: cancellationToken
+            );
+            metricsRegistry.IncrementVerificationCounter(errorCode.ToLowerInvariant());
+
+            logger.LogWarning(
+                "Email verification failed for user {UserId}: {Errors}",
+                userId,
+                errors
+            );
+
+            return (
+                false,
+                errorCode,
+                isExpired
+                    ? "Verification link has expired. Please request a new one."
+                    : "Invalid verification token"
+            );
+        }
+
+        // Success - email confirmed
+        await auditLogger.LogAsync(
+            "EmailVerified",
+            userId,
+            sessionId: null,
+            promptId: null,
+            metadata: new { email = user.Email },
+            ipAddress: null,
+            ct: cancellationToken
+        );
+        metricsRegistry.IncrementVerificationCounter("success");
+
+        logger.LogInformation(
+            "User {UserId} ({Email}) email verified successfully",
+            userId,
+            user.Email
+        );
+
+        return (true, null, "Email verified successfully");
+    }
+
+    public async Task<(
+        bool Success,
+        string? ErrorCode,
+        string? ErrorMessage,
+        DateTime? RetryAfter
+    )> ResendVerificationEmailAsync(string email, CancellationToken cancellationToken = default)
+    {
+        // Find user by email
+        var user = await userManager.FindByEmailAsync(email);
+
+        // Don't reveal if email exists (security - prevent enumeration)
+        if (user == null)
+        {
+            logger.LogWarning(
+                "Resend verification requested for non-existent email (no enumeration): {Email}",
+                email
+            );
+            // Return success to avoid enumeration but don't send email
+            return (true, null, "If the email exists, a verification link has been sent", null);
+        }
+
+        // Check if already verified
+        if (user.EmailConfirmed)
+        {
+            return (false, "ALREADY_VERIFIED", "Email is already verified", null);
+        }
+
+        // Rate limiting check (FR-014: max 3 resends per hour)
+        var now = DateTime.UtcNow;
+        var emailLower = email.ToLowerInvariant();
+
+        _resendAttempts.AddOrUpdate(
+            emailLower,
+            _ => new List<DateTime> { now },
+            (_, attempts) =>
+            {
+                // Clean old attempts outside window
+                attempts.RemoveAll(a => now - a > ResendWindow);
+                attempts.Add(now);
+                return attempts;
+            }
+        );
+
+        var recentAttempts = _resendAttempts[emailLower].Count(a => now - a <= ResendWindow);
+
+        if (recentAttempts > MaxResendAttemptsPerHour)
+        {
+            var oldestAttempt = _resendAttempts[emailLower].Min();
+            var retryAfter = oldestAttempt.Add(ResendWindow);
+
+            await auditLogger.LogAsync(
+                "ResendVerificationRateLimited",
+                user.Id,
+                sessionId: null,
+                promptId: null,
+                metadata: new { email, attempts = recentAttempts },
+                ipAddress: null,
+                ct: cancellationToken
+            );
+
+            logger.LogWarning(
+                "Resend verification rate limit exceeded for {Email}: {Attempts} attempts",
+                email,
+                recentAttempts
+            );
+
+            return (
+                false,
+                "RATE_LIMIT_EXCEEDED",
+                $"Too many resend attempts. Please try again after {retryAfter:yyyy-MM-dd HH:mm:ss} UTC",
+                retryAfter
+            );
+        }
+
+        // Send verification email
+        var sent = await SendVerificationEmailAsync(user, cancellationToken);
+
+        if (!sent)
+        {
+            return (
+                false,
+                "EMAIL_SEND_FAILED",
+                "Failed to send verification email. Please try again later",
+                null
+            );
+        }
+
+        await auditLogger.LogAsync(
+            "VerificationEmailResent",
+            user.Id,
+            sessionId: null,
+            promptId: null,
+            metadata: new { email, attempt = recentAttempts },
+            ipAddress: null,
+            ct: cancellationToken
+        );
+
+        logger.LogInformation(
+            "Verification email resent to {Email} (attempt {Attempt}/{Max})",
+            email,
+            recentAttempts,
+            MaxResendAttemptsPerHour
+        );
+
+        return (true, null, "Verification email sent", null);
+    }
+
+    private string BuildVerificationEmailHtml(string displayName, string verificationLink)
+    {
+        // Production-ready HTML email template
+        return $@"
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset=""utf-8"">
+    <meta name=""viewport"" content=""width=device-width, initial-scale=1.0"">
+    <title>Verify Your Email</title>
+</head>
+<body style=""margin: 0; padding: 0; font-family: Arial, sans-serif; background-color: #f4f4f4;"">
+    <table role=""presentation"" style=""width: 100%; border-collapse: collapse;"">
+        <tr>
+            <td align=""center"" style=""padding: 40px 0;"">
+                <table role=""presentation"" style=""width: 600px; border-collapse: collapse; background-color: #ffffff; box-shadow: 0 2px 4px rgba(0,0,0,0.1);"">
+                    <!-- Header -->
+                    <tr>
+                        <td style=""padding: 40px 30px; text-align: center; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);"">
+                            <h1 style=""margin: 0; color: #ffffff; font-size: 28px; font-weight: 600;"">PromptVault</h1>
+                        </td>
+                    </tr>
+                    
+                    <!-- Body -->
+                    <tr>
+                        <td style=""padding: 40px 30px;"">
+                            <h2 style=""margin: 0 0 20px; color: #333333; font-size: 24px; font-weight: 600;"">
+                                Verify Your Email Address
+                            </h2>
+                            
+                            <p style=""margin: 0 0 20px; color: #666666; font-size: 16px; line-height: 1.6;"">
+                                Hi {displayName},
+                            </p>
+                            
+                            <p style=""margin: 0 0 20px; color: #666666; font-size: 16px; line-height: 1.6;"">
+                                Thank you for registering with PromptVault! To complete your registration and start managing your prompts, please verify your email address by clicking the button below:
+                            </p>
+                            
+                            <table role=""presentation"" style=""margin: 30px 0;"">
+                                <tr>
+                                    <td align=""center"">
+                                        <a href=""{verificationLink}"" 
+                                           style=""display: inline-block; padding: 14px 32px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: #ffffff; text-decoration: none; border-radius: 6px; font-size: 16px; font-weight: 600;"">
+                                            Verify Email Address
+                                        </a>
+                                    </td>
+                                </tr>
+                            </table>
+                            
+                            <p style=""margin: 0 0 10px; color: #666666; font-size: 14px; line-height: 1.6;"">
+                                Or copy and paste this link into your browser:
+                            </p>
+                            
+                            <p style=""margin: 0 0 20px; color: #667eea; font-size: 14px; word-break: break-all;"">
+                                {verificationLink}
+                            </p>
+                            
+                            <p style=""margin: 0 0 10px; color: #999999; font-size: 14px; line-height: 1.6;"">
+                                This link will expire in 24 hours for security reasons.
+                            </p>
+                            
+                            <p style=""margin: 0; color: #999999; font-size: 14px; line-height: 1.6;"">
+                                If you didn't create an account with PromptVault, you can safely ignore this email.
+                            </p>
+                        </td>
+                    </tr>
+                    
+                    <!-- Footer -->
+                    <tr>
+                        <td style=""padding: 30px; text-align: center; background-color: #f8f9fa; border-top: 1px solid #e9ecef;"">
+                            <p style=""margin: 0; color: #999999; font-size: 12px;"">
+                                © 2025 PromptVault. All rights reserved.
+                            </p>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>";
+    }
+}

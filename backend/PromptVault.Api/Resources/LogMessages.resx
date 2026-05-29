@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:import namespace="http://www.w3.org/XML/1998/namespace" />
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="metadata">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" />
+              </xsd:sequence>
+              <xsd:attribute name="name" use="required" type="xsd:string" />
+              <xsd:attribute name="type" type="xsd:string" />
+              <xsd:attribute name="mimetype" type="xsd:string" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="assembly">
+            <xsd:complexType>
+              <xsd:attribute name="alias" type="xsd:string" />
+              <xsd:attribute name="name" type="xsd:string" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+              <xsd:attribute ref="xml:space" msdata:Ordinal="5" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  
+  <!-- Application Startup -->
+  <data name="ApplicationStarting" xml:space="preserve">
+    <value>Starting PromptVault API</value>
+    <comment>Log message on application startup</comment>
+  </data>
+  <data name="ApplicationStopping" xml:space="preserve">
+    <value>PromptVault API is shutting down</value>
+    <comment>Log message on application shutdown</comment>
+  </data>
+  <data name="ConfigurationValidated" xml:space="preserve">
+    <value>Configuration validation successful</value>
+    <comment>Log message after successful configuration validation</comment>
+  </data>
+  
+  <!-- Database Operations -->
+  <data name="DatabaseMigrationStarting" xml:space="preserve">
+    <value>Applying {0} pending database migrations</value>
+    <comment>Log message when migrations begin. {0} is the count.</comment>
+  </data>
+  <data name="DatabaseMigrationCompleted" xml:space="preserve">
+    <value>Database migrations applied successfully</value>
+    <comment>Log message after migrations complete</comment>
+  </data>
+  <data name="DatabaseUpToDate" xml:space="preserve">
+    <value>Database is up to date (no pending migrations)</value>
+    <comment>Log message when no migrations needed</comment>
+  </data>
+  <data name="DatabaseSeeded" xml:space="preserve">
+    <value>Development database seeded with sample data</value>
+    <comment>Log message after seeding development database</comment>
+  </data>
+  
+  <!-- CRUD Operations -->
+  <data name="PromptCreated" xml:space="preserve">
+    <value>Prompt created: {0}</value>
+    <comment>Log message when prompt is created. {0} is the prompt ID.</comment>
+  </data>
+  <data name="PromptUpdated" xml:space="preserve">
+    <value>Prompt updated: {0}</value>
+    <comment>Log message when prompt is updated. {0} is the prompt ID.</comment>
+  </data>
+  <data name="PromptDeleted" xml:space="preserve">
+    <value>Prompt deleted: {0}</value>
+    <comment>Log message when prompt is deleted. {0} is the prompt ID.</comment>
+  </data>
+  <data name="CommentCreated" xml:space="preserve">
+    <value>Comment created on prompt {0}</value>
+    <comment>Log message when comment is created. {0} is the prompt ID.</comment>
+  </data>
+  <data name="VoteSubmitted" xml:space="preserve">
+    <value>{0} submitted on prompt {1}</value>
+    <comment>Log message when vote is submitted. {0} is vote type, {1} is prompt ID.</comment>
+  </data>
+  <data name="RatingSubmitted" xml:space="preserve">
+    <value>Rating of {0} stars submitted for prompt {1}</value>
+    <comment>Log message when rating is submitted. {0} is rating value, {1} is prompt ID.</comment>
+  </data>
+  
+  <!-- Authentication -->
+  <data name="UserRegistered" xml:space="preserve">
+    <value>New user registered: {0}</value>
+    <comment>Log message when user registers. {0} is the email.</comment>
+  </data>
+  <data name="UserLoggedIn" xml:space="preserve">
+    <value>User logged in: {0}</value>
+    <comment>Log message when user logs in. {0} is the email.</comment>
+  </data>
+  <data name="UserLoggedOut" xml:space="preserve">
+    <value>User logged out: {0}</value>
+    <comment>Log message when user logs out. {0} is the email.</comment>
+  </data>
+  <data name="TokenRefreshed" xml:space="preserve">
+    <value>Access token refreshed for user: {0}</value>
+    <comment>Log message when token is refreshed. {0} is the user ID.</comment>
+  </data>
+  <data name="PasswordResetRequested" xml:space="preserve">
+    <value>Password reset requested for: {0}</value>
+    <comment>Log message when password reset is requested. {0} is the email.</comment>
+  </data>
+  <data name="PasswordResetCompleted" xml:space="preserve">
+    <value>Password reset completed for: {0}</value>
+    <comment>Log message when password is reset. {0} is the email.</comment>
+  </data>
+  
+  <!-- Authorization -->
+  <data name="OwnershipClaimed" xml:space="preserve">
+    <value>User {0} claimed ownership of {1} prompts from session {2}</value>
+    <comment>Log message when ownership is claimed. {0} is user ID, {1} is count, {2} is session ID.</comment>
+  </data>
+  <data name="AuthorizationFailed" xml:space="preserve">
+    <value>Authorization failed for user {0} on resource {1}</value>
+    <comment>Log message when authorization fails. {0} is user ID, {1} is resource.</comment>
+  </data>
+  
+  <!-- Version Management -->
+  <data name="VersionCreated" xml:space="preserve">
+    <value>New version {0} created for prompt {1}</value>
+    <comment>Log message when new version is created. {0} is version number, {1} is prompt ID.</comment>
+  </data>
+  <data name="VersionRestored" xml:space="preserve">
+    <value>Version {0} restored for prompt {1}, creating new version {2}</value>
+    <comment>Log message when version is restored. {0} is old version, {1} is prompt ID, {2} is new version.</comment>
+  </data>
+  <data name="VersionArchived" xml:space="preserve">
+    <value>Archived {0} old versions for {1} prompts</value>
+    <comment>Log message when versions are archived. {0} is version count, {1} is prompt count.</comment>
+  </data>
+  
+  <!-- Content Moderation -->
+  <data name="ContentFlaggedForReview" xml:space="preserve">
+    <value>Content {0} flagged by {1} for reason: {2}</value>
+    <comment>Log message when content is flagged. {0} is content ID, {1} is user, {2} is reason.</comment>
+  </data>
+  <data name="ContentReviewed" xml:space="preserve">
+    <value>Content {0} reviewed by moderator {1}: {2}</value>
+    <comment>Log message when content is reviewed. {0} is content ID, {1} is moderator, {2} is action.</comment>
+  </data>
+  <data name="ContentHiddenByModerator" xml:space="preserve">
+    <value>Content {0} hidden by moderator {1}</value>
+    <comment>Log message when content is hidden. {0} is content ID, {1} is moderator.</comment>
+  </data>
+  
+  <!-- Performance -->
+  <data name="RequestProcessed" xml:space="preserve">
+    <value>Request {0} processed in {1}ms</value>
+    <comment>Log message for request timing. {0} is request path, {1} is duration.</comment>
+  </data>
+  <data name="CacheHit" xml:space="preserve">
+    <value>Cache hit for key: {0}</value>
+    <comment>Log message when cache is hit. {0} is the cache key.</comment>
+  </data>
+  <data name="CacheMiss" xml:space="preserve">
+    <value>Cache miss for key: {0}</value>
+    <comment>Log message when cache is missed. {0} is the cache key.</comment>
+  </data>
+  
+  <!-- Background Jobs -->
+  <data name="BackgroundJobStarted" xml:space="preserve">
+    <value>Background job started: {0}</value>
+    <comment>Log message when background job starts. {0} is job name.</comment>
+  </data>
+  <data name="BackgroundJobCompleted" xml:space="preserve">
+    <value>Background job completed: {0} in {1}ms</value>
+    <comment>Log message when background job completes. {0} is job name, {1} is duration.</comment>
+  </data>
+  <data name="AuditLogsCleaned" xml:space="preserve">
+    <value>Cleaned {0} audit logs older than {1} days</value>
+    <comment>Log message when audit logs are cleaned. {0} is count, {1} is retention days.</comment>
+  </data>
+</root>

@@ -1,0 +1,218 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
+using PromptVault.Contracts.Ratings.Requests;
+using PromptVault.Contracts.Ratings.Responses;
+using PromptVault.Api.Middleware;
+using PromptVault.Core.Interfaces.Services;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Controller for star rating operations
+/// </summary>
+[ApiController]
+[Route("api/v1/prompts/{promptId}/ratings")]
+public class RatingsController : ControllerBase
+{
+    private readonly IRatingService _ratingService;
+    private readonly IMemoryCache _cache;
+    private readonly ILogger<RatingsController> _logger;
+
+    public RatingsController(
+        IRatingService ratingService,
+        IMemoryCache cache,
+        ILogger<RatingsController> logger
+    )
+    {
+        _ratingService = ratingService;
+        _cache = cache;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Submit or update a star rating for a prompt
+    /// </summary>
+    /// <param name="promptId">Prompt ID</param>
+    /// <param name="request">Rating request with rating value (1-5)</param>
+    /// <returns>Rating result with updated statistics</returns>
+    /// <response code="200">Rating submitted successfully</response>
+    /// <response code="400">Invalid request data or missing session ID</response>
+    /// <response code="403">Admin/Moderator roles are not allowed to create content</response>
+    /// <response code="404">Prompt not found</response>
+    /// <response code="409">Concurrent update conflict</response>
+    /// <response code="500">Internal server error</response>
+    [HttpPost]
+    [Authorize(Policy = "ContentCreationAllowed")]
+    [ProducesResponseType(typeof(RatingResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<RatingResponse>> SubmitRating(
+        Guid promptId,
+        [FromBody] RatingRequest request
+    )
+    {
+        _logger.LogInformation(
+            "Rating submission request: PromptId={PromptId}, RatingValue={RatingValue}",
+            promptId,
+            request.RatingValue
+        );
+
+        // Extract session ID from HttpContext (set by SessionMiddleware)
+        var sessionId = HttpContext.Items["SessionId"] as Guid?;
+        if (!sessionId.HasValue)
+        {
+            _logger.LogWarning(
+                "Rating submission failed: Missing session ID for PromptId={PromptId}",
+                promptId
+            );
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/missing-session",
+                    Title = "Session ID Missing",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail =
+                        "Session ID is required to submit a rating. Ensure X-Session-ID header is provided.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        try
+        {
+            // Submit rating via service
+            var result = await _ratingService.SubmitRatingAsync(
+                promptId,
+                sessionId.Value,
+                request.RatingValue
+            );
+
+            _logger.LogInformation(
+                "Rating submitted successfully: RatingId={RatingId}, PromptId={PromptId}, SessionId={SessionId}, "
+                    + "RatingValue={RatingValue}, AverageRating={AverageRating}, RatingCount={RatingCount}",
+                result.Id,
+                promptId,
+                sessionId,
+                request.RatingValue,
+                result.PromptStats.AverageRating,
+                result.PromptStats.RatingCount
+            );
+
+            // Invalidate cache for this prompt
+            ResponseCachingMiddleware.InvalidatePromptCache(_cache, promptId);
+
+            return Ok(result);
+        }
+        catch (InvalidOperationException ex)
+            when (ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase))
+        {
+            // Prompt not found (404)
+            _logger.LogWarning(
+                ex,
+                "Rating submission failed: Prompt not found - PromptId={PromptId}",
+                promptId
+            );
+
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/prompt-not-found",
+                    Title = "Prompt Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+        catch (InvalidOperationException ex)
+            when (ex.Message.Contains("conflict", StringComparison.OrdinalIgnoreCase))
+        {
+            // Concurrent update conflict (409)
+            _logger.LogWarning(
+                ex,
+                "Rating submission failed: Concurrent update conflict - PromptId={PromptId}, SessionId={SessionId}",
+                promptId,
+                sessionId
+            );
+
+            return Conflict(
+                new ProblemDetails
+                {
+                    Type = "/errors/concurrent-update",
+                    Title = "Concurrent Update Conflict",
+                    Status = StatusCodes.Status409Conflict,
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+        catch (Exception ex)
+        {
+            // Unexpected error (500)
+            _logger.LogError(
+                ex,
+                "Unexpected error submitting rating: PromptId={PromptId}, SessionId={SessionId}",
+                promptId,
+                sessionId
+            );
+
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                new ProblemDetails
+                {
+                    Type = "/errors/internal-server-error",
+                    Title = "Internal Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
+                    Detail =
+                        "An unexpected error occurred while processing your rating. Please try again later.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+
+    /// <summary>
+    /// Get the current user's rating for a prompt
+    /// </summary>
+    /// <param name="promptId">Prompt ID</param>
+    /// <returns>Rating value if found, 404 if not rated</returns>
+    /// <response code="200">User has rated this prompt</response>
+    /// <response code="400">Missing session ID</response>
+    /// <response code="404">User has not rated this prompt</response>
+    [HttpGet]
+    [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> GetCurrentRating(Guid promptId)
+    {
+        // Extract session ID from HttpContext
+        var sessionId = HttpContext.Items["SessionId"] as Guid?;
+        if (!sessionId.HasValue)
+        {
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/missing-session",
+                    Title = "Session ID Missing",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "Session ID is required to retrieve your rating.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        var rating = await _ratingService.GetRatingAsync(promptId, sessionId.Value);
+
+        if (rating == null)
+        {
+            return NotFound();
+        }
+
+        return Ok(new { ratingValue = rating.RatingValue, ratedAt = rating.UpdatedAt });
+    }
+}

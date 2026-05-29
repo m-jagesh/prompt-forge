@@ -1,0 +1,1300 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Caching.Memory;
+using PromptVault.Contracts.Comments.Requests;
+using PromptVault.Contracts.Comments.Responses;
+using PromptVault.Contracts.Ownership.Requests;
+using PromptVault.Contracts.Ownership.Responses;
+using PromptVault.Contracts.Ownership.Events;
+using PromptVault.Contracts.Prompts.Requests;
+using PromptVault.Contracts.Prompts.Responses;
+using PromptVault.Contracts.Versioning.Responses;
+using PromptVault.Contracts.Voting.Requests;
+using PromptVault.Contracts.Voting.Responses;
+using PromptVault.Api.Infrastructure.AuditLogger;
+using PromptVault.Api.Infrastructure.Metrics;
+using PromptVault.Api.Middleware;
+using PromptVault.Core.Interfaces.Services;
+using PromptVault.Infrastructure.Persistence.Legacy.Constants;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Controller for prompt discovery and retrieval operations
+/// </summary>
+[ApiController]
+[Route("api/v1/prompts")]
+public class PromptsController : ControllerBase
+{
+    private readonly IPromptService _promptService;
+    private readonly ILogger<PromptsController> _logger;
+    private readonly IMemoryCache _cache;
+    private readonly IMetricsRegistry _metricsRegistry;
+    private readonly IAuditLogger _auditLogger;
+
+    public PromptsController(
+        IPromptService promptService,
+        ILogger<PromptsController> logger,
+        IMemoryCache cache,
+        IMetricsRegistry metricsRegistry,
+        IAuditLogger auditLogger
+    )
+    {
+        _promptService = promptService;
+        _logger = logger;
+        _cache = cache;
+        _metricsRegistry = metricsRegistry;
+        _auditLogger = auditLogger;
+    }
+
+    /// <summary>
+    /// Get a paginated list of prompts
+    /// </summary>
+    /// <param name="cursor">Cursor for pagination (ID of last item from previous page)</param>
+    /// <param name="pageSize">Number of items per page (default 10, max 50)</param>
+    /// <param name="sort">Sort order: recent (default), popular, topRated</param>
+    /// <param name="type">Filter by Prompt Type (optional, case-insensitive)</param>
+    /// <returns>List of prompts with pagination metadata</returns>
+    /// <response code="200">Returns the list of prompts</response>
+    /// <response code="400">Invalid request parameters</response>
+    [HttpGet]
+    [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult> GetPrompts(
+        [FromQuery] Guid? cursor = null,
+        [FromQuery] int pageSize = 10,
+        [FromQuery] string sort = "recent",
+        [FromQuery] string? type = null
+    )
+    {
+        _logger.LogInformation(
+            "Fetching prompts: Cursor={Cursor}, PageSize={PageSize}, Sort={Sort}, Type={Type}",
+            cursor,
+            pageSize,
+            sort,
+            type ?? "None"
+        );
+
+        // Validate sort parameter
+        var validSorts = new[]
+        {
+            "recent",
+            "popular",
+            "toprated",
+            "mostviewed",
+            "mostcopied",
+            "mostdiscussed",
+        };
+        if (!validSorts.Contains(sort.ToLowerInvariant()))
+        {
+            _logger.LogWarning(
+                "Invalid sort parameter: {Sort}. Valid values: {ValidSorts}",
+                sort,
+                string.Join(", ", validSorts)
+            );
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/invalid-parameter",
+                    Title = "Invalid Sort Parameter",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail =
+                        $"Sort must be one of: recent, popular, topRated, mostViewed, mostCopied, mostDiscussed (case-insensitive)",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // Validate and normalize type parameter (case-insensitive matching)
+        string? normalizedType = null;
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            // Find matching type from valid types (case-insensitive)
+            normalizedType = PromptTypeConstants.ValidTypes.FirstOrDefault(t =>
+                t.Equals(type, StringComparison.OrdinalIgnoreCase)
+            );
+
+            if (normalizedType == null)
+            {
+                _logger.LogWarning("Invalid type parameter: {Type}. Ignoring filter.", type);
+                // Invalid type - ignore filter rather than returning error (graceful degradation)
+            }
+        }
+
+        // Get current user ID and role for authorization
+        var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var userIsAdmin = User.IsInRole("Admin");
+
+        var (prompts, meta) = await _promptService.GetPromptsAsync(
+            cursor,
+            pageSize,
+            sort,
+            normalizedType,
+            currentUserId,
+            userIsAdmin
+        );
+
+        _logger.LogInformation(
+            "Retrieved {Count} prompts. HasMore={HasMore}",
+            prompts.Count,
+            meta.HasMore
+        );
+
+        return Ok(new { data = prompts, meta = meta });
+    }
+
+    /// <summary>
+    /// Get a single prompt by ID
+    /// </summary>
+    /// <param name="id">Prompt ID</param>
+    /// <returns>Prompt detail including full content</returns>
+    /// <response code="200">Returns the prompt detail</response>
+    /// <response code="404">Prompt not found</response>
+    [HttpGet("{id}")]
+    [ProducesResponseType(typeof(PromptDetailResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PromptDetailResponse>> GetPromptById(Guid id)
+    {
+        var startTime = DateTime.UtcNow;
+
+        _logger.LogInformation("Fetching prompt by ID: {PromptId}", id);
+
+        // Get current user ID and role for authorization
+        var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var userIsAdmin = User.IsInRole("Admin");
+
+        var prompt = await _promptService.GetByIdAsync(id, currentUserId, userIsAdmin);
+
+        if (prompt == null)
+        {
+            _logger.LogWarning("Prompt not found: {PromptId}", id);
+
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/not-found",
+                    Title = "Prompt Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = $"Prompt with ID {id} was not found",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // Record view latency metric
+        var latency = (DateTime.UtcNow - startTime).TotalSeconds;
+        _metricsRegistry.RecordPromptViewLatency(latency);
+
+        _logger.LogInformation(
+            "Successfully retrieved prompt: {PromptId}, Title={Title}",
+            id,
+            prompt.Title
+        );
+
+        return Ok(prompt);
+    }
+
+    /// <summary>
+    /// Create a new prompt
+    /// </summary>
+    /// <param name="request">Prompt creation data</param>
+    /// <returns>Created prompt with Location header</returns>
+    /// <response code="201">Prompt created successfully</response>
+    /// <response code="400">Invalid request data</response>
+    /// <response code="403">Admin/Moderator roles are not allowed to create content</response>
+    [HttpPost]
+    [Authorize(Policy = "ContentCreationAllowed")]
+    [ProducesResponseType(typeof(PromptDetailResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<PromptDetailResponse>> CreatePrompt(
+        [FromBody] CreatePromptRequest request
+    )
+    {
+        _logger.LogInformation(
+            "Creating new prompt: Title={Title}, PromptType={PromptType}, TargetModels={TargetModels}",
+            request.Title,
+            request.PromptType ?? "None",
+            request.TargetModels != null ? string.Join(", ", request.TargetModels) : "None"
+        );
+
+        // Validate PromptType if provided
+        if (!PromptTypeConstants.IsValid(request.PromptType))
+        {
+            _logger.LogWarning("Invalid prompt type: {PromptType}", request.PromptType);
+
+            return BadRequest(
+                new ValidationProblemDetails(
+                    new Dictionary<string, string[]>
+                    {
+                        ["PromptType"] = new[]
+                        {
+                            $"Invalid prompt type. Must be one of: {string.Join(", ", PromptTypeConstants.ValidTypes)}",
+                        },
+                    }
+                )
+                {
+                    Type = "/errors/validation",
+                    Title = "Validation Error",
+                    Status = StatusCodes.Status400BadRequest,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // Get session ID from HttpContext (set by SessionMiddleware)
+        var sessionId = HttpContext.Items["SessionId"] as Guid?;
+        if (!sessionId.HasValue)
+        {
+            _logger.LogWarning("Create prompt failed: Missing session ID");
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/missing-session",
+                    Title = "Session ID Missing",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "Session ID is required to create a prompt",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        var prompt = await _promptService.CreatePromptAsync(request, sessionId.Value);
+
+        // Invalidate cache for prompt list
+        _cache.Remove("/api/v1/prompts");
+
+        _logger.LogInformation(
+            "Prompt created successfully: PromptId={PromptId}, Title={Title}, SessionId={SessionId}",
+            prompt.Id,
+            prompt.Title,
+            sessionId.Value
+        );
+
+        return CreatedAtAction(nameof(GetPromptById), new { id = prompt.Id }, prompt);
+    }
+
+    /// <summary>
+    /// Update an existing prompt
+    /// </summary>
+    /// <param name="id">Prompt ID</param>
+    /// <param name="request">Updated prompt data (title, description, prompt text, etc.)</param>
+    /// <returns>Updated prompt with full details</returns>
+    /// <remarks>
+    /// T103: Enhanced API documentation
+    ///
+    /// Requires session ID to be set (via SessionMiddleware).
+    /// Only the prompt owner (creator) can update the prompt.
+    ///
+    /// Sample request:
+    ///
+    ///     PUT /api/prompts/3fa85f64-5717-4562-b3fc-2c963f66afa6
+    ///     {
+    ///       "title": "Updated Title",
+    ///       "description": "Updated description",
+    ///       "promptText": "Updated prompt content",
+    ///       "promptType": "creative-writing",
+    ///       "targetModels": ["GPT-4", "Claude"]
+    ///     }
+    ///
+    /// </remarks>
+    /// <response code="200">Prompt updated successfully</response>
+    /// <response code="400">Invalid request data (validation failed or missing session ID)</response>
+    /// <response code="403">Not authorized to update this prompt (not the owner)</response>
+    /// <response code="404">Prompt not found</response>
+    [HttpPut("{id}")]
+    [AllowAnonymous] // Allow both authenticated and anonymous users
+    [Authorize(Policy = PromptVault.Api.Authorization.Policies.PromptOwnership)]
+    [ProducesResponseType(typeof(PromptDetailResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PromptDetailResponse>> UpdatePrompt(
+        Guid id,
+        [FromBody] UpdatePromptRequest request
+    )
+    {
+        // T099: Add correlation ID to structured logging
+        var correlationId = HttpContext.TraceIdentifier;
+
+        _logger.LogInformation(
+            "Updating prompt: PromptId={PromptId}, Title={Title}, PromptType={PromptType}, CorrelationId={CorrelationId}, Operation={Operation}",
+            id,
+            request.Title,
+            request.PromptType ?? "None",
+            correlationId,
+            "prompt.update"
+        );
+
+        // Validate PromptType if provided
+        if (!PromptTypeConstants.IsValid(request.PromptType))
+        {
+            _logger.LogWarning(
+                "Invalid prompt type for update: PromptId={PromptId}, PromptType={PromptType}",
+                id,
+                request.PromptType
+            );
+
+            return BadRequest(
+                new ValidationProblemDetails(
+                    new Dictionary<string, string[]>
+                    {
+                        ["PromptType"] = new[]
+                        {
+                            $"Invalid prompt type. Must be one of: {string.Join(", ", PromptTypeConstants.ValidTypes)}",
+                        },
+                    }
+                )
+                {
+                    Type = "/errors/validation",
+                    Title = "Validation Error",
+                    Status = StatusCodes.Status400BadRequest,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // Get session ID from HttpContext (set by SessionMiddleware)
+        var sessionId = HttpContext.Items["SessionId"] as Guid?;
+        if (!sessionId.HasValue)
+        {
+            _logger.LogWarning(
+                "Update prompt failed: Missing session ID for PromptId={PromptId}",
+                id
+            );
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/missing-session",
+                    Title = "Session ID Missing",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "Session ID is required to update a prompt",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // T098: Record edit operation latency
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var prompt = await _promptService.UpdatePromptAsync(id, request, sessionId.Value);
+        stopwatch.Stop();
+        _metricsRegistry.RecordPromptEditLatency(stopwatch.Elapsed.TotalSeconds);
+
+        if (prompt == null)
+        {
+            // Check if prompt exists to differentiate between 404 and 403
+            var existingPrompt = await _promptService.GetByIdAsync(id);
+            if (existingPrompt == null)
+            {
+                _logger.LogWarning(
+                    "Update failed: Prompt not found, PromptId={PromptId}, CorrelationId={CorrelationId}, Operation={Operation}, Result={Result}",
+                    id,
+                    correlationId,
+                    "prompt.update",
+                    "not_found"
+                );
+                _metricsRegistry.IncrementPromptEditCounter("not_found");
+
+                return NotFound(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/not-found",
+                        Title = "Prompt Not Found",
+                        Status = StatusCodes.Status404NotFound,
+                        Detail = $"Prompt with ID {id} was not found",
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            _logger.LogWarning(
+                "Update failed: Unauthorized access, PromptId={PromptId}, SessionId={SessionId}, CorrelationId={CorrelationId}, Operation={Operation}, Result={Result}",
+                id,
+                sessionId,
+                correlationId,
+                "prompt.update",
+                "unauthorized"
+            );
+            _metricsRegistry.IncrementPromptEditCounter("unauthorized");
+
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new ProblemDetails
+                {
+                    Type = "/errors/forbidden",
+                    Title = "Forbidden",
+                    Status = StatusCodes.Status403Forbidden,
+                    Detail = "You are not authorized to update this prompt",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // Invalidate cache for this prompt and related resources
+        ResponseCachingMiddleware.InvalidatePromptCache(_cache, id);
+
+        // Feature 1.4: Add metrics and audit logging for edit operation
+        _metricsRegistry.IncrementPromptEditCounter("success");
+
+        var auditMetadata = new PromptEditedAuditEvent
+        {
+            PromptId = id,
+            SessionId = sessionId.Value,
+            ChangedFields = new List<string> { "Title", "Description", "PromptText" }, // TODO: Track actual changes
+            HasUnsavedChangesWarning = false,
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+        };
+
+        await _auditLogger.LogAsync(
+            "prompt.edited",
+            userId: null,
+            sessionId: sessionId.Value,
+            promptId: id,
+            metadata: auditMetadata,
+            ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString()
+        );
+
+        _logger.LogInformation(
+            "Prompt updated successfully: PromptId={PromptId}, SessionId={SessionId}, CorrelationId={CorrelationId}, Operation={Operation}, Result={Result}, DurationMs={DurationMs}",
+            id,
+            sessionId,
+            correlationId,
+            "prompt.update",
+            "success",
+            stopwatch.ElapsedMilliseconds
+        );
+
+        return Ok(prompt);
+    }
+
+    /// <summary>
+    /// Delete a prompt
+    /// </summary>
+    /// <param name="id">Prompt ID</param>
+    /// <returns>No content on success</returns>
+    /// <remarks>
+    /// T103: Enhanced API documentation
+    ///
+    /// Requires session ID to be set (via SessionMiddleware).
+    /// Only the prompt owner (creator) can delete the prompt.
+    ///
+    /// **Cascade Delete Behavior:**
+    /// - All comments on the prompt are deleted
+    /// - All ratings on the prompt are deleted
+    /// - All votes on the prompt are deleted
+    /// - All bookmarks of the prompt are deleted
+    ///
+    /// The response includes an `X-Deleted-Entities` header with counts:
+    /// `comments={count},ratings={count},votes={count},bookmarks={count}`
+    ///
+    /// Sample request:
+    ///
+    ///     DELETE /api/prompts/3fa85f64-5717-4562-b3fc-2c963f66afa6
+    ///
+    /// Sample response headers:
+    ///
+    ///     X-Deleted-Entities: comments=5,ratings=3,votes=8,bookmarks=2
+    ///
+    /// </remarks>
+    /// <response code="204">Prompt deleted successfully (includes X-Deleted-Entities header)</response>
+    /// <response code="403">Not authorized to delete this prompt (not the owner)</response>
+    /// <response code="404">Prompt not found</response>
+    [HttpDelete("{id}")]
+    [AllowAnonymous] // Allow both authenticated and anonymous users
+    [Authorize(Policy = PromptVault.Api.Authorization.Policies.PromptOwnership)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> DeletePrompt(Guid id)
+    {
+        // T099: Add correlation ID to structured logging
+        var correlationId = HttpContext.TraceIdentifier;
+
+        _logger.LogInformation(
+            "Deleting prompt: PromptId={PromptId}, CorrelationId={CorrelationId}, Operation={Operation}",
+            id,
+            correlationId,
+            "prompt.delete"
+        );
+
+        // Get session ID from HttpContext (set by SessionMiddleware)
+        var sessionId = HttpContext.Items["SessionId"] as Guid?;
+        if (!sessionId.HasValue)
+        {
+            _logger.LogWarning(
+                "Delete prompt failed: Missing session ID for PromptId={PromptId}",
+                id
+            );
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/missing-session",
+                    Title = "Session ID Missing",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "Session ID is required to delete a prompt",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // T098: Record delete operation latency
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var (
+            success,
+            errorMessage,
+            commentsDeleted,
+            ratingsDeleted,
+            votesDeleted,
+            bookmarksDeleted
+        ) = await _promptService.DeletePromptAsync(id, sessionId.Value);
+        stopwatch.Stop();
+        _metricsRegistry.RecordPromptDeleteLatency(stopwatch.Elapsed.TotalSeconds);
+
+        if (!success)
+        {
+            if (errorMessage == "Prompt not found")
+            {
+                _logger.LogWarning(
+                    "Delete failed: Prompt not found, PromptId={PromptId}, CorrelationId={CorrelationId}, Operation={Operation}, Result={Result}",
+                    id,
+                    correlationId,
+                    "prompt.delete",
+                    "not_found"
+                );
+                _metricsRegistry.IncrementPromptDeleteCounter("not_found");
+
+                return NotFound(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/not-found",
+                        Title = "Prompt Not Found",
+                        Status = StatusCodes.Status404NotFound,
+                        Detail = $"Prompt with ID {id} was not found",
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            _logger.LogWarning(
+                "Delete failed: Unauthorized access, PromptId={PromptId}, SessionId={SessionId}, CorrelationId={CorrelationId}, Operation={Operation}, Result={Result}",
+                id,
+                sessionId,
+                correlationId,
+                "prompt.delete",
+                "unauthorized"
+            );
+            _metricsRegistry.IncrementPromptDeleteCounter("unauthorized");
+
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new ProblemDetails
+                {
+                    Type = "/errors/forbidden",
+                    Title = "Forbidden",
+                    Status = StatusCodes.Status403Forbidden,
+                    Detail = "You are not authorized to delete this prompt",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // Invalidate cache for this prompt and related resources
+        ResponseCachingMiddleware.InvalidatePromptCache(_cache, id);
+
+        // Feature 1.4: Add metrics and audit logging for delete operation
+        _metricsRegistry.IncrementPromptDeleteCounter("success");
+
+        // Add X-Deleted-Entities header with cascade counts (Feature 1.4: User Story 3)
+        Response.Headers["X-Deleted-Entities"] =
+            $"comments={commentsDeleted},ratings={ratingsDeleted},votes={votesDeleted},bookmarks={bookmarksDeleted}";
+
+        var auditMetadata = new PromptDeletedAuditEvent
+        {
+            PromptId = id,
+            SessionId = sessionId.Value,
+            DeletedCommentsCount = commentsDeleted,
+            DeletedRatingsCount = ratingsDeleted,
+            DeletedVotesCount = votesDeleted,
+            DeletedBookmarksCount = bookmarksDeleted,
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+        };
+
+        await _auditLogger.LogAsync(
+            "prompt.deleted",
+            userId: null,
+            sessionId: sessionId.Value,
+            promptId: id,
+            metadata: auditMetadata,
+            ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString()
+        );
+
+        _logger.LogInformation(
+            "Prompt deleted successfully: PromptId={PromptId}, SessionId={SessionId}, CorrelationId={CorrelationId}, Operation={Operation}, Result={Result}, DurationMs={DurationMs}, CommentsDeleted={CommentsDeleted}, RatingsDeleted={RatingsDeleted}, VotesDeleted={VotesDeleted}, BookmarksDeleted={BookmarksDeleted}",
+            id,
+            sessionId,
+            correlationId,
+            "prompt.delete",
+            "success",
+            stopwatch.ElapsedMilliseconds,
+            commentsDeleted,
+            ratingsDeleted,
+            votesDeleted,
+            bookmarksDeleted
+        );
+
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Track a unique view for a prompt
+    /// </summary>
+    /// <param name="id">Prompt ID</param>
+    /// <returns>Success status indicating if view was tracked</returns>
+    /// <response code="200">View tracked successfully (new view)</response>
+    /// <response code="204">View already tracked (duplicate view from same session)</response>
+    /// <response code="404">Prompt not found</response>
+    [HttpPost("{id}/views")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult> TrackView(Guid id)
+    {
+        var sessionId = HttpContext.Items["SessionId"] as Guid?;
+
+        if (!sessionId.HasValue)
+        {
+            _logger.LogWarning("Track view failed: Missing session ID for PromptId={PromptId}", id);
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/missing-session",
+                    Title = "Session ID Missing",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "Session ID is required to track views",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        _logger.LogInformation(
+            "Tracking view for prompt: PromptId={PromptId}, SessionId={SessionId}",
+            id,
+            sessionId.Value
+        );
+
+        var isNewView = await _promptService.TrackViewAsync(id, sessionId.Value);
+
+        if (!isNewView)
+        {
+            // Check if prompt exists (to differentiate 404 from duplicate view)
+            var prompt = await _promptService.GetByIdAsync(id);
+            if (prompt == null)
+            {
+                _logger.LogWarning("Track view failed: Prompt not found, PromptId={PromptId}", id);
+
+                return NotFound(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/not-found",
+                        Title = "Prompt Not Found",
+                        Status = StatusCodes.Status404NotFound,
+                        Detail = $"Prompt with ID {id} was not found",
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            _logger.LogDebug(
+                "View already tracked: PromptId={PromptId}, SessionId={SessionId}",
+                id,
+                sessionId.Value
+            );
+
+            // Return 204 No Content for duplicate views
+            return NoContent();
+        }
+
+        // Invalidate cache since view count changed
+        ResponseCachingMiddleware.InvalidatePromptCache(_cache, id);
+
+        _logger.LogInformation(
+            "New view tracked: PromptId={PromptId}, SessionId={SessionId}",
+            id,
+            sessionId.Value
+        );
+
+        return Ok(new { message = "View tracked successfully" });
+    }
+
+    /// <summary>
+    /// Get version history for a prompt
+    /// </summary>
+    /// <summary>
+    /// Get version history for a prompt
+    /// </summary>
+    /// <param name="id">Prompt ID</param>
+    /// <param name="cursor">Pagination cursor (optional)</param>
+    /// <param name="limit">Number of versions to return (default 20, max 100)</param>
+    /// <returns>Paginated version history</returns>
+    [HttpGet("{id}/versions")]
+    [ResponseCache(Duration = 120)] // 2-minute cache per research.md
+    [ProducesResponseType(typeof(VersionHistoryResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<VersionHistoryResponse>> GetVersionHistory(
+        Guid id,
+        [FromQuery] string? cursor = null,
+        [FromQuery] int limit = 20
+    )
+    {
+        try
+        {
+            var result = await _promptService.GetVersionsAsync(id, cursor, limit);
+            return Ok(result);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("not found"))
+        {
+            _logger.LogWarning(ex, "Prompt not found for version history: PromptId={PromptId}", id);
+
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/not-found",
+                    Title = "Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = "Prompt not found",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error retrieving version history: PromptId={PromptId}", id);
+
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                new ProblemDetails
+                {
+                    Type = "/errors/server-error",
+                    Title = "Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
+                    Detail = "An error occurred while retrieving version history",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+
+    /// <summary>
+    /// Restore a previous version of a prompt (non-destructive - creates new version)
+    /// </summary>
+    /// <param name="id">Prompt ID</param>
+    /// <param name="versionNumber">Version number to restore from</param>
+    /// <returns>Restore response with new version number</returns>
+    /// <response code="200">Prompt restored successfully</response>
+    /// <response code="403">User is not authorized (not the author)</response>
+    /// <response code="404">Prompt or version not found/archived</response>
+    /// <response code="500">Internal server error</response>
+    [HttpPost("{id}/versions/{versionNumber}/restore")]
+    [ProducesResponseType(typeof(RestoreVersionResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<ActionResult<RestoreVersionResponse>> RestoreVersion(
+        Guid id,
+        int versionNumber
+    )
+    {
+        var sessionId = (Guid)HttpContext.Items["SessionId"]!;
+
+        try
+        {
+            var result = await _promptService.RestoreVersionAsync(id, versionNumber, sessionId);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Unauthorized restore attempt: PromptId={PromptId}, VersionNumber={VersionNumber}, SessionId={SessionId}",
+                id,
+                versionNumber,
+                sessionId
+            );
+
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new ProblemDetails
+                {
+                    Type = "/errors/forbidden",
+                    Title = "Forbidden",
+                    Status = StatusCodes.Status403Forbidden,
+                    Detail =
+                        "You are not authorized to restore this prompt. Only the author can restore versions.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+        catch (InvalidOperationException ex)
+            when (ex.Message.Contains("not found") || ex.Message.Contains("archived"))
+        {
+            _logger.LogWarning(
+                ex,
+                "Version not found or archived: PromptId={PromptId}, VersionNumber={VersionNumber}",
+                id,
+                versionNumber
+            );
+
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/not-found",
+                    Title = "Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Error restoring version: PromptId={PromptId}, VersionNumber={VersionNumber}",
+                id,
+                versionNumber
+            );
+
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                new ProblemDetails
+                {
+                    Type = "/errors/server-error",
+                    Title = "Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
+                    Detail = "An error occurred while restoring the version",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+
+    /// <summary>
+    /// Increment copy count when user copies a prompt to clipboard
+    /// </summary>
+    /// <param name="id">The unique identifier of the prompt</param>
+    /// <returns>Updated copy count</returns>
+    /// <response code="200">Copy count incremented successfully</response>
+    /// <response code="404">Prompt not found</response>
+    /// <response code="429">Rate limit exceeded</response>
+    /// <response code="500">Internal server error</response>
+    [HttpPost("{id}/copy")]
+    [EnableRateLimiting("CopyOperations")]
+    [ProducesResponseType(typeof(CopyResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> IncrementCopyCount(Guid id)
+    {
+        try
+        {
+            var success = await _promptService.IncrementCopyCountAsync(id);
+
+            if (!success)
+            {
+                _logger.LogWarning("Prompt not found for copy operation: PromptId={PromptId}", id);
+
+                return NotFound(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/not-found",
+                        Title = "Not Found",
+                        Status = StatusCodes.Status404NotFound,
+                        Detail = "Prompt not found",
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            // Get updated copy count
+            var prompt = await _promptService.GetByIdAsync(id);
+
+            _logger.LogInformation(
+                "Copy count incremented: PromptId={PromptId}, CopyCount={CopyCount}",
+                id,
+                prompt?.CopyCount ?? 0
+            );
+
+            return Ok(
+                new CopyResponse
+                {
+                    PromptId = id,
+                    CopyCount = prompt?.CopyCount ?? 0,
+                    Success = true,
+                }
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error incrementing copy count: PromptId={PromptId}", id);
+
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                new ProblemDetails
+                {
+                    Type = "/errors/server-error",
+                    Title = "Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
+                    Detail = "An error occurred while incrementing copy count",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+
+    /// <summary>
+    /// Claim ownership of anonymous prompts from current session
+    /// Automatically called after successful login to transfer session-based prompts to authenticated user
+    /// </summary>
+    /// <summary>
+    /// Claim ownership of anonymous prompts from current session (T037: OpenAPI Documentation)
+    /// </summary>
+    /// <remarks>
+    /// Automatically transfers ownership of all prompts created anonymously in the current browser session
+    /// to the authenticated user's account. This operation is typically called automatically after login,
+    /// but can also be triggered manually from the user's profile page.
+    ///
+    /// **Features:**
+    /// - Batch processing (100 prompts per transaction chunk for reliability)
+    /// - Automatic retry with exponential backoff (3 attempts: 1s, 2s, 4s delays)
+    /// - Idempotent operation (safe to call multiple times - only unclaimed prompts are processed)
+    /// - Preserves all metadata (ratings, comments, views, timestamps)
+    /// - Audit logging for compliance and troubleshooting
+    /// - Prometheus metrics for monitoring claim operations
+    ///
+    /// **Business Rules:**
+    /// - Only prompts with `OwnerUserId = null` and `AuthorSessionId = currentSession` are claimed
+    /// - Session ID must be valid (non-null, non-empty GUID from SessionMiddleware)
+    /// - User must be authenticated (valid JWT token required)
+    /// - Sets `OwnerUserId` and `OwnerName` fields on claimed prompts
+    ///
+    /// **Performance:**
+    /// - &lt;3 seconds for batches up to 100 prompts
+    /// - Larger batches processed in chunks with progressive success tracking
+    ///
+    /// **Example Response:**
+    /// ```json
+    /// {
+    ///   "claimedCount": 5,
+    ///   "failedCount": 0,
+    ///   "totalProcessed": 5,
+    ///   "message": "Successfully claimed 5 prompts",
+    ///   "errors": []
+    /// }
+    /// ```
+    ///
+    /// **Example Zero-Claim Response:**
+    /// ```json
+    /// {
+    ///   "claimedCount": 0,
+    ///   "failedCount": 0,
+    ///   "totalProcessed": 0,
+    ///   "message": "No prompts found to claim for this session",
+    ///   "errors": []
+    /// }
+    /// ```
+    ///
+    /// **Example Partial Success:**
+    /// ```json
+    /// {
+    ///   "claimedCount": 8,
+    ///   "failedCount": 2,
+    ///   "totalProcessed": 10,
+    ///   "message": "Partially completed: 8 prompts claimed, 2 failed",
+    ///   "errors": ["Batch 2 failed: timeout", "Batch 3 failed: constraint violation"]
+    /// }
+    /// ```
+    /// </remarks>
+    /// <returns>Response with count of claimed prompts and operation details</returns>
+    /// <response code="200">Prompts claimed successfully (including zero-claim scenarios)</response>
+    /// <response code="400">Invalid or missing session ID</response>
+    /// <response code="401">User not authenticated (JWT token required)</response>
+    /// <response code="500">Server error during claim operation (automatic retry may have been exhausted)</response>
+    [HttpPost("claim-from-session")]
+    [Authorize]
+    [ProducesResponseType(typeof(ClaimOwnershipResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> ClaimOwnershipFromSession()
+    {
+        try
+        {
+            // Get session ID from request context (set by SessionMiddleware)
+            var sessionId = HttpContext.Items["SessionId"] as Guid?;
+
+            if (sessionId == null || sessionId == Guid.Empty)
+            {
+                _logger.LogWarning("Claim ownership attempted without valid session ID");
+                return BadRequest(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/invalid-session",
+                        Title = "Invalid Session",
+                        Status = StatusCodes.Status400BadRequest,
+                        Detail =
+                            "No valid session ID found. Cannot claim prompts without an active session.",
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            // Get authenticated user ID from JWT claims
+            var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var userName =
+                User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value
+                ?? User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value
+                ?? "Unknown User";
+
+            if (string.IsNullOrEmpty(userId))
+            {
+                _logger.LogError("Claim ownership called but user ID not found in JWT claims");
+                return Unauthorized(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/unauthorized",
+                        Title = "Unauthorized",
+                        Status = StatusCodes.Status401Unauthorized,
+                        Detail = "User authentication required to claim prompts",
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            _logger.LogInformation(
+                "Processing claim ownership request for session {SessionId}, user {UserId}",
+                sessionId.Value,
+                userId
+            );
+
+            // Execute claim operation
+            var result = await _promptService.ClaimOwnershipFromSessionAsync(
+                sessionId.Value,
+                userId,
+                userName
+            );
+
+            // Log audit event
+            await _auditLogger.LogAsync(
+                eventType: "PromptOwnershipClaimed",
+                userId: userId,
+                sessionId: sessionId.Value,
+                promptId: null,
+                metadata: new
+                {
+                    claimedCount = result.ClaimedCount,
+                    failedCount = result.FailedCount,
+                    totalProcessed = result.TotalProcessed,
+                },
+                ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString()
+            );
+
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error during claim ownership operation");
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                new ProblemDetails
+                {
+                    Type = "/errors/server-error",
+                    Title = "Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
+                    Detail =
+                        "An error occurred while claiming prompt ownership. Please try again or use manual claim option.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+
+    /// <summary>
+    /// Cast a vote on a comment (upvote or downvote)
+    /// </summary>
+    /// <param name="promptId">Prompt ID</param>
+    /// <param name="commentId">Comment ID</param>
+    /// <param name="request">Vote request with session ID and vote type</param>
+    /// <returns>Updated vote counts and user's current vote</returns>
+    /// <response code="200">Vote successfully cast/changed/removed</response>
+    /// <response code="400">Invalid request (missing session ID or invalid vote type)</response>
+    /// <response code="403">Admin/Moderator roles are not allowed to create content</response>
+    /// <response code="404">Comment not found</response>
+    /// <response code="429">Rate limit exceeded</response>
+    /// <response code="500">Internal server error</response>
+    [Authorize(Policy = "ContentCreationAllowed")]
+    [HttpPost("{promptId}/comments/{commentId}/vote")]
+    [EnableRateLimiting("CommentVoting")]
+    [ProducesResponseType(typeof(VoteResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> CastVote(
+        [FromRoute] Guid promptId,
+        [FromRoute] Guid commentId,
+        [FromBody] CommentVoteRequest request
+    )
+    {
+        // Validate model state
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/validation-failed",
+                    Title = "Validation Failed",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "Invalid vote type",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        // Validate session ID is a valid GUID
+        if (request.SessionId == Guid.Empty)
+        {
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/validation-failed",
+                    Title = "Validation Failed",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "SessionId must be a valid UUID",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        try
+        {
+            var response = await _promptService.CastVoteAsync(
+                commentId,
+                request.SessionId,
+                request.VoteType
+            );
+
+            _logger.LogInformation(
+                "Vote operation completed: CommentId={CommentId}, SessionId={SessionId}, VoteType={VoteType}, UserVote={UserVote}",
+                commentId,
+                request.SessionId,
+                request.VoteType,
+                response.UserVote
+            );
+
+            return Ok(response);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            _logger.LogWarning(ex, "Comment not found: CommentId={CommentId}", commentId);
+
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/not-found",
+                    Title = "Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = "Comment not found",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Error casting vote: CommentId={CommentId}, SessionId={SessionId}",
+                commentId,
+                request.SessionId
+            );
+
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                new ProblemDetails
+                {
+                    Type = "/errors/server-error",
+                    Title = "Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
+                    Detail = "An error occurred while processing your vote",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+
+    /// <summary>
+    /// Get a specific version by number
+    /// </summary>
+    /// <param name="id">Prompt ID</param>
+    /// <param name="versionNumber">Version number to retrieve</param>
+    /// <returns>Version details</returns>
+    [HttpGet("{id}/versions/{versionNumber}")]
+    [ResponseCache(Duration = 120)] // 2-minute cache per research.md
+    [ProducesResponseType(
+        typeof(PromptVault.Contracts.Versioning.Responses.PromptVersionDetailResponse),
+        StatusCodes.Status200OK
+    )]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<
+        ActionResult<PromptVault.Contracts.Versioning.Responses.PromptVersionDetailResponse>
+    > GetVersionByNumber(Guid id, int versionNumber)
+    {
+        try
+        {
+            var version = await _promptService.GetVersionByNumberAsync(id, versionNumber);
+
+            if (version == null)
+            {
+                return NotFound(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/not-found",
+                        Title = "Not Found",
+                        Status = StatusCodes.Status404NotFound,
+                        Detail = "Version not found or has been archived",
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            return Ok(version);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Error retrieving version: PromptId={PromptId}, VersionNumber={VersionNumber}",
+                id,
+                versionNumber
+            );
+
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                new ProblemDetails
+                {
+                    Type = "/errors/server-error",
+                    Title = "Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
+                    Detail = "An error occurred while retrieving the version",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+}

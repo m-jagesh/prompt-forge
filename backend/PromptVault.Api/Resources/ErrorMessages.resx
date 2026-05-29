@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:import namespace="http://www.w3.org/XML/1998/namespace" />
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="metadata">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" />
+              </xsd:sequence>
+              <xsd:attribute name="name" use="required" type="xsd:string" />
+              <xsd:attribute name="type" type="xsd:string" />
+              <xsd:attribute name="mimetype" type="xsd:string" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="assembly">
+            <xsd:complexType>
+              <xsd:attribute name="alias" type="xsd:string" />
+              <xsd:attribute name="name" type="xsd:string" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+              <xsd:attribute ref="xml:space" msdata:Ordinal="5" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  
+  <!-- Not Found Errors -->
+  <data name="PromptNotFound" xml:space="preserve">
+    <value>Prompt not found.</value>
+    <comment>Error message when a prompt cannot be found by ID</comment>
+  </data>
+  <data name="CommentNotFound" xml:space="preserve">
+    <value>Comment not found.</value>
+    <comment>Error message when a comment cannot be found by ID</comment>
+  </data>
+  <data name="UserNotFound" xml:space="preserve">
+    <value>User not found.</value>
+    <comment>Error message when a user cannot be found</comment>
+  </data>
+  <data name="VersionNotFound" xml:space="preserve">
+    <value>Prompt version not found.</value>
+    <comment>Error message when a specific prompt version cannot be found</comment>
+  </data>
+  
+  <!-- Authorization Errors -->
+  <data name="UnauthorizedAccess" xml:space="preserve">
+    <value>You are not authorized to perform this operation.</value>
+    <comment>Generic unauthorized access error</comment>
+  </data>
+  <data name="UnauthorizedPromptEdit" xml:space="preserve">
+    <value>You are not authorized to edit this prompt.</value>
+    <comment>Error when user tries to edit a prompt they don't own</comment>
+  </data>
+  <data name="UnauthorizedPromptDelete" xml:space="preserve">
+    <value>You are not authorized to delete this prompt.</value>
+    <comment>Error when user tries to delete a prompt they don't own</comment>
+  </data>
+  <data name="AdminCannotCreateContent" xml:space="preserve">
+    <value>Admin and Moderator roles are not permitted to create prompts or comments.</value>
+    <comment>Error when admin/moderator tries to create content</comment>
+  </data>
+  
+  <!-- Validation Errors -->
+  <data name="ValidationFailed" xml:space="preserve">
+    <value>One or more validation errors occurred.</value>
+    <comment>Generic validation error message</comment>
+  </data>
+  <data name="InvalidRatingValue" xml:space="preserve">
+    <value>Rating value must be between 1 and 5.</value>
+    <comment>Error for invalid star rating</comment>
+  </data>
+  <data name="InvalidVoteType" xml:space="preserve">
+    <value>Vote type must be 'upvote' or 'downvote'.</value>
+    <comment>Error for invalid vote type</comment>
+  </data>
+  <data name="TitleRequired" xml:space="preserve">
+    <value>Title is required.</value>
+    <comment>Error when prompt title is missing</comment>
+  </data>
+  <data name="ContentRequired" xml:space="preserve">
+    <value>Content is required.</value>
+    <comment>Error when prompt content is missing</comment>
+  </data>
+  <data name="EmailRequired" xml:space="preserve">
+    <value>Email address is required.</value>
+    <comment>Error when email is missing</comment>
+  </data>
+  <data name="InvalidEmail" xml:space="preserve">
+    <value>Invalid email address format.</value>
+    <comment>Error when email format is invalid</comment>
+  </data>
+  <data name="PasswordRequired" xml:space="preserve">
+    <value>Password is required.</value>
+    <comment>Error when password is missing</comment>
+  </data>
+  <data name="WeakPassword" xml:space="preserve">
+    <value>Password must be at least 8 characters and contain uppercase, lowercase, digit, and special character.</value>
+    <comment>Error when password doesn't meet requirements</comment>
+  </data>
+  
+  <!-- Business Rule Errors -->
+  <data name="AlreadyVoted" xml:space="preserve">
+    <value>You have already voted on this item.</value>
+    <comment>Error when user tries to vote twice</comment>
+  </data>
+  <data name="CannotDeleteWithReplies" xml:space="preserve">
+    <value>Cannot delete a comment with replies.</value>
+    <comment>Error when trying to delete comment with child comments</comment>
+  </data>
+  <data name="RateLimitExceeded" xml:space="preserve">
+    <value>Rate limit exceeded. Please try again later.</value>
+    <comment>Error when user exceeds API rate limit</comment>
+  </data>
+  <data name="SessionExpired" xml:space="preserve">
+    <value>Your session has expired. Please log in again.</value>
+    <comment>Error when user session expires</comment>
+  </data>
+  
+  <!-- Conflict Errors -->
+  <data name="EmailAlreadyExists" xml:space="preserve">
+    <value>An account with this email address already exists.</value>
+    <comment>Error when trying to register with existing email</comment>
+  </data>
+  <data name="UsernameAlreadyExists" xml:space="preserve">
+    <value>This username is already taken.</value>
+    <comment>Error when trying to register with existing username</comment>
+  </data>
+  <data name="DuplicateVote" xml:space="preserve">
+    <value>You have already submitted this vote.</value>
+    <comment>Error when submitting duplicate vote</comment>
+  </data>
+  
+  <!-- Database Errors -->
+  <data name="DatabaseError" xml:space="preserve">
+    <value>A database error occurred. Please try again.</value>
+    <comment>Generic database error</comment>
+  </data>
+  <data name="ConcurrencyError" xml:space="preserve">
+    <value>The record was modified by another user. Please refresh and try again.</value>
+    <comment>Error when concurrent update conflict occurs</comment>
+  </data>
+  
+  <!-- Content Moderation Errors -->
+  <data name="ContentFlagged" xml:space="preserve">
+    <value>This content has been flagged for review.</value>
+    <comment>Error when accessing flagged content</comment>
+  </data>
+  <data name="ContentHidden" xml:space="preserve">
+    <value>This content is currently hidden.</value>
+    <comment>Error when accessing hidden content</comment>
+  </data>
+  <data name="AlreadyFlagged" xml:space="preserve">
+    <value>You have already flagged this content.</value>
+    <comment>Error when user tries to flag content multiple times</comment>
+  </data>
+</root>

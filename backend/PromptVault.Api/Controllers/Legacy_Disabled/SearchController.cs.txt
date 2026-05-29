@@ -1,0 +1,101 @@
+using Microsoft.AspNetCore.Mvc;
+using PromptVault.Core.Interfaces.Services;
+using PromptVault.Infrastructure.Persistence.Legacy.Constants;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Controller for search and filtering operations
+/// </summary>
+[ApiController]
+[Route("api/v1")]
+public class SearchController : ControllerBase
+{
+    private readonly IPromptService _promptService;
+    private readonly ILogger<SearchController> _logger;
+
+    public SearchController(IPromptService promptService, ILogger<SearchController> logger)
+    {
+        _promptService = promptService;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Search prompts with optional text query and filters
+    /// </summary>
+    /// <param name="searchTerm">Full-text search term (searches title, description, prompt text)</param>
+    /// <param name="type">Filter by prompt type (Coding, Writing, Debugging, etc.)</param>
+    /// <param name="targetModels">Filter by target AI models</param>
+    /// <param name="languages">Filter by programming/natural languages</param>
+    /// <param name="useCaseTags">Filter by use case tags</param>
+    /// <param name="cursor">Cursor for pagination</param>
+    /// <param name="pageSize">Number of items per page (default 10, max 50)</param>
+    /// <returns>List of matching prompts with pagination metadata</returns>
+    /// <response code="200">Returns the search results</response>
+    [HttpGet("search")]
+    [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
+    public async Task<ActionResult> SearchPrompts(
+        [FromQuery] string? searchTerm = null,
+        [FromQuery] string? type = null,
+        [FromQuery] string[]? targetModels = null,
+        [FromQuery] string[]? languages = null,
+        [FromQuery] string[]? useCaseTags = null,
+        [FromQuery] Guid? cursor = null,
+        [FromQuery] int pageSize = 10
+    )
+    {
+        _logger.LogInformation(
+            "Search prompts: Term={SearchTerm}, Type={Type}, Models={Models}, Languages={Languages}, Tags={Tags}",
+            searchTerm ?? "None",
+            type ?? "None",
+            targetModels != null ? string.Join(", ", targetModels) : "None",
+            languages != null ? string.Join(", ", languages) : "None",
+            useCaseTags != null ? string.Join(", ", useCaseTags) : "None"
+        );
+
+        // Normalize type parameter (case-insensitive matching)
+        string? normalizedType = null;
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            normalizedType = PromptTypeConstants.ValidTypes.FirstOrDefault(t =>
+                t.Equals(type, StringComparison.OrdinalIgnoreCase)
+            );
+
+            if (normalizedType == null)
+            {
+                _logger.LogWarning("Invalid type parameter: {Type}. Ignoring filter.", type);
+            }
+        }
+
+        // Get current user ID and role for authorization
+        var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var userIsAdmin = User.IsInRole("Admin");
+
+        var (prompts, meta) = await _promptService.SearchPromptsAsync(
+            searchTerm,
+            normalizedType,
+            targetModels,
+            languages,
+            useCaseTags,
+            cursor,
+            pageSize,
+            currentUserId,
+            userIsAdmin
+        );
+
+        return Ok(new { data = prompts, meta = meta });
+    }
+
+    /// <summary>
+    /// Get available filter options (distinct values for models, languages, tags)
+    /// </summary>
+    /// <returns>Filter options with distinct values</returns>
+    /// <response code="200">Returns the filter options</response>
+    [HttpGet("filters/options")]
+    [ProducesResponseType(typeof(object), StatusCodes.Status200OK)]
+    public async Task<ActionResult> GetFilterOptions()
+    {
+        var options = await _promptService.GetFilterOptionsAsync();
+        return Ok(options);
+    }
+}

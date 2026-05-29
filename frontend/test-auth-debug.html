@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<head><title>Auth Debug</title></head>
+<body>
+<h1>SessionStorage Debug</h1>
+<pre id="output"></pre>
+<script>
+const output = document.getElementById('output');
+const debug = {
+  user: sessionStorage.getItem('promptvault_user'),
+  tokenExpiry: sessionStorage.getItem('promptvault_token_expiry'),
+  accessToken: sessionStorage.getItem('promptvault_access_token'),
+  allKeys: Object.keys(sessionStorage)
+};
+output.textContent = JSON.stringify(debug, null, 2);
+</script>
+</body>
+</html>

@@ -1,0 +1,64 @@
+@model PromptVault.Application.DTOs.ContentModeratedModel
+
+<h2>Content Moderation Notice ⚖️</h2>
+
+<p>
+    Hi @Model.UserName,
+</p>
+
+<p>
+    We're writing to inform you that your @Model.ContentType "<strong>@Model.ContentTitle</strong>" 
+    has been <strong>@Model.ModerationAction</strong> by our moderation team.
+</p>
+
+<div style="background-color: #fef2f2; border-left: 4px solid #ef4444; padding: 15px 20px; margin: 20px 0; border-radius: 4px;">
+    <p style="margin: 0 0 5px 0; color: #991b1b; font-weight: 600;">Reason:</p>
+    <p style="margin: 0; color: #7f1d1d;">
+        @Model.Reason
+    </p>
+</div>
+
+<p>
+    We take community guidelines seriously to ensure PromptVault remains a safe and productive space for everyone. 
+    Our moderation decisions are based on our <a href="https://promptvault.com/guidelines" style="color: #6366f1;">Community Guidelines</a>.
+</p>
+
+<h3 style="color: #1f2937; font-size: 18px; margin-top: 30px;">What happens next?</h3>
+
+<ul style="color: #4b5563; line-height: 1.8; margin-left: 20px;">
+    @if (Model.ModerationAction == "hidden")
+    {
+        <li>Your content is hidden from public view but remains in your account</li>
+        <li>You can edit the content to address the issue and request a review</li>
+    }
+    else if (Model.ModerationAction == "removed")
+    {
+        <li>Your content has been permanently removed</li>
+        <li>Repeated violations may result in account suspension</li>
+    }
+    else
+    {
+        <li>Your content has been flagged for review</li>
+        <li>Our team will investigate and take appropriate action</li>
+    }
+</ul>
+
+<div class="text-center" style="margin-top: 30px;">
+    <a href="@Model.AppealUrl" class="button">Submit an Appeal</a>
+</div>
+
+<p class="text-muted" style="margin-top: 20px;">
+    If you believe this was a mistake, you can submit an appeal within 7 days. 
+    Our team will review your case and respond within 48 hours.
+</p>
+
+<hr class="divider" />
+
+<p class="text-muted">
+    Moderated on @Model.ModeratedAt.ToString("MMMM dd, yyyy 'at' HH:mm") UTC
+</p>
+
+<p class="text-muted">
+    Questions? Check our <a href="https://promptvault.com/help/moderation" style="color: #6366f1;">Moderation FAQ</a> 
+    or contact support at <a href="mailto:support@promptvault.com" style="color: #6366f1;">support@promptvault.com</a>.
+</p>

@@ -1,0 +1,107 @@
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Infrastructure.Persistence;
+using PromptVault.Domain.Aggregates.Ratings;
+using PromptVault.Domain.ValueObjects;
+
+namespace PromptVault.Infrastructure.Persistence.Repositories;
+
+/// <summary>
+/// Repository implementation for Rating aggregate
+/// </summary>
+public class RatingRepository : IRatingRepository
+{
+    private readonly PromptVaultDbContext _context;
+
+    public RatingRepository(PromptVaultDbContext context)
+    {
+        _context = context ?? throw new ArgumentNullException(nameof(context));
+    }
+
+    public async Task<Rating?> GetByIdAsync(RatingId id, CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Rating>()
+            .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+    }
+
+    public async Task<Rating?> GetByPromptAndSessionAsync(
+        PromptId promptId,
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Rating>()
+            .FirstOrDefaultAsync(
+                r => r.PromptId == promptId && r.SessionId == sessionId,
+                cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<Rating>> GetByPromptIdAsync(
+        PromptId promptId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Rating>()
+            .AsNoTracking()
+            .Where(r => r.PromptId == promptId)
+            .OrderByDescending(r => r.CreatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<Rating>> GetBySessionIdAsync(
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Rating>()
+            .AsNoTracking()
+            .Where(r => r.SessionId == sessionId)
+            .OrderByDescending(r => r.CreatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<(decimal? Average, int Count)> GetAverageRatingAsync(
+        PromptId promptId,
+        CancellationToken cancellationToken = default)
+    {
+        var ratings = await _context.Set<Rating>()
+            .AsNoTracking()
+            .Where(r => r.PromptId == promptId)
+            .ToListAsync(cancellationToken);
+
+        if (!ratings.Any())
+            return (null, 0);
+
+        var average = ratings.Average(r => r.Value.Value);
+        var count = ratings.Count;
+
+        return ((decimal)Math.Round(average, 2), count);
+    }
+
+    public async Task<bool> HasSessionRatedPromptAsync(
+        PromptId promptId,
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Rating>()
+            .AnyAsync(
+                r => r.PromptId == promptId && r.SessionId == sessionId,
+                cancellationToken);
+    }
+
+    public async Task AddAsync(Rating rating, CancellationToken cancellationToken = default)
+    {
+        await _context.Set<Rating>().AddAsync(rating, cancellationToken);
+    }
+
+    public void Update(Rating rating)
+    {
+        _context.Set<Rating>().Update(rating);
+    }
+
+    public void Delete(Rating rating)
+    {
+        _context.Set<Rating>().Remove(rating);
+    }
+
+    public async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        return await _context.SaveChangesAsync(cancellationToken);
+    }
+}

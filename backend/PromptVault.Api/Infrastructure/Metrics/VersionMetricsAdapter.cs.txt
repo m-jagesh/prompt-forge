@@ -1,0 +1,21 @@
+using PromptVault.Infrastructure.Persistence.Interceptors;
+
+namespace PromptVault.Api.Infrastructure.Metrics;
+
+/// <summary>
+/// Adapter to allow Data layer interceptor to call metrics without circular dependency
+/// </summary>
+public class VersionMetricsAdapter : IVersionMetrics
+{
+    private readonly IMetricsRegistry _metricsRegistry;
+
+    public VersionMetricsAdapter(IMetricsRegistry metricsRegistry)
+    {
+        _metricsRegistry = metricsRegistry;
+    }
+
+    public void IncrementVersionOperations(string action)
+    {
+        _metricsRegistry.IncrementVersionOperations(action);
+    }
+}

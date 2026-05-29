@@ -1,0 +1,33 @@
+@model PromptVault.Application.DTOs.CommentNotificationModel
+
+<h2>New Comment on Your Prompt 💬</h2>
+
+<p>
+    Hi @Model.RecipientName,
+</p>
+
+<p>
+    <strong>@Model.CommenterName</strong> commented on your prompt 
+    "<strong>@Model.PromptTitle</strong>":
+</p>
+
+<div style="background-color: #f9fafb; border-left: 4px solid #6366f1; padding: 15px 20px; margin: 20px 0; border-radius: 4px;">
+    <p style="margin: 0; color: #4b5563; font-style: italic;">
+        "@Model.CommentPreview"
+    </p>
+</div>
+
+<div class="text-center">
+    <a href="@Model.CommentUrl" class="button">View Comment & Reply</a>
+</div>
+
+<p class="text-muted" style="margin-top: 20px;">
+    Commented @Model.CommentedAt.ToString("MMMM dd, yyyy 'at' HH:mm") UTC
+</p>
+
+<hr class="divider" />
+
+<p class="text-muted">
+    You're receiving this email because you created this prompt. 
+    You can manage your notification preferences in your <a href="https://promptvault.com/settings/notifications" style="color: #6366f1;">account settings</a>.
+</p>

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <!-- SECURITY: Content Security Policy to prevent XSS and clickjacking attacks -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="
+        default-src 'self';
+        script-src 'self';
+        style-src 'self' 'unsafe-inline';
+        img-src 'self' data: https:;
+        font-src 'self';
+        connect-src 'self' http://localhost:5118 https://localhost:5118 ws://localhost:5118 wss://localhost:5118;
+        frame-ancestors 'none';
+        base-uri 'self';
+        form-action 'self';
+      "
+    />
+
+    <!-- PERF-014: DNS Prefetch for API - resolve DNS early -->
+    <link rel="dns-prefetch" href="http://localhost:5118" />
+
+    <!-- PERF-014: Preconnect to API - establish connection early (in production, use actual API domain) -->
+    <link rel="preconnect" href="http://localhost:5118" crossorigin />
+
+    <!-- Favicon -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+
+    <title>PromptConnect - AI Prompt Sharing Community</title>
+    <meta
+      name="description"
+      content="Discover, share, and collaborate on AI prompts for ChatGPT, Claude, and other LLMs. Join a community of prompt engineers and AI enthusiasts."
+    />
+    <meta name="author" content="PromptConnect" />
+    <meta
+      name="keywords"
+      content="AI prompts, ChatGPT, Claude, LLM, prompt engineering, AI community"
+    />
+
+    <meta property="og:title" content="PromptConnect - AI Prompt Sharing Community" />
+    <meta
+      property="og:description"
+      content="Discover, share, and collaborate on AI prompts for ChatGPT, Claude, and other LLMs"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://promptconnect.app/og-image.png" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@promptconnect" />
+    <meta name="twitter:image" content="https://promptconnect.app/og-image.png" />
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

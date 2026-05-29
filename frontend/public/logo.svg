@@ -1,0 +1,22 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Clean gradient background -->
+  <circle cx="256" cy="256" r="256" fill="url(#bgGradient)"/>
+  
+  <!-- Simplified central chat bubble -->
+  <path d="M 160 200 L 352 200 C 373.5 200 391 217.5 391 239 L 391 313 C 391 334.5 373.5 352 352 352 L 286 352 L 256 392 L 256 352 L 160 352 C 138.5 352 121 334.5 121 313 L 121 239 C 121 217.5 138.5 200 160 200 Z" fill="white" opacity="0.95"/>
+  
+  <!-- Connection nodes (3 simple dots) -->
+  <circle cx="180" cy="256" r="16" fill="#3b82f6"/>
+  <circle cx="256" cy="256" r="16" fill="#8b5cf6"/>
+  <circle cx="332" cy="256" r="16" fill="#3b82f6"/>
+  
+  <!-- AI spark accent -->
+  <path d="M 256 220 L 260 208 L 264 220 L 276 224 L 264 228 L 260 240 L 256 228 L 244 224 Z" fill="#fbbf24"/>
+  
+  <defs>
+    <linearGradient id="bgGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#6366f1;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#8b5cf6;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+</svg>

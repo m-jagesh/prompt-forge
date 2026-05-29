@@ -1,0 +1,111 @@
+@model PromptVault.Application.DTOs.WeeklyDigestModel
+
+<h2>📊 Your Weekly PromptVault Digest</h2>
+
+<p>
+    Hi @Model.UserName,
+</p>
+
+<p>
+    Here's what happened in the PromptVault community this week!
+</p>
+
+<div style="background-color: #f9fafb; border-radius: 8px; padding: 20px; margin: 25px 0;">
+    <table style="width: 100%; border-collapse: collapse;">
+        <tr>
+            <td style="padding: 15px; text-align: center; border-right: 1px solid #e5e7eb; width: 50%;">
+                <div style="font-size: 32px; color: #6366f1; font-weight: 700; margin-bottom: 5px;">
+                    @Model.NewPromptsCount
+                </div>
+                <div style="color: #6b7280; font-size: 14px; font-weight: 500;">
+                    New Prompts
+                </div>
+            </td>
+            <td style="padding: 15px; text-align: center; width: 50%;">
+                <div style="font-size: 32px; color: #22c55e; font-weight: 700; margin-bottom: 5px;">
+                    @Model.NewCommentsCount
+                </div>
+                <div style="color: #6b7280; font-size: 14px; font-weight: 500;">
+                    New Comments
+                </div>
+            </td>
+        </tr>
+    </table>
+</div>
+
+@if (Model.TopPrompts.Any())
+{
+    <h3 style="color: #1f2937; font-size: 18px; font-weight: 600; margin: 30px 0 15px 0;">
+        🔥 Trending Prompts This Week
+    </h3>
+
+    <p style="color: #6b7280; font-size: 14px; margin-bottom: 20px;">
+        The most popular prompts that are gaining traction in the community:
+    </p>
+
+    @foreach (var prompt in Model.TopPrompts)
+    {
+        <div style="background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 18px; margin-bottom: 15px;">
+            <div style="display: flex; align-items: start; justify-content: space-between; gap: 15px;">
+                <div style="flex: 1;">
+                    <a href="@prompt.Url" style="color: #1f2937; font-size: 16px; font-weight: 600; text-decoration: none; display: block; margin-bottom: 8px;">
+                        @prompt.Title
+                    </a>
+                    <div style="color: #6b7280; font-size: 14px;">
+                        by <span style="color: #4b5563; font-weight: 500;">@prompt.Author</span>
+                    </div>
+                </div>
+                <div style="text-align: center; min-width: 60px;">
+                    <div style="background-color: #f0fdf4; color: #166534; padding: 6px 12px; border-radius: 4px; font-size: 14px; font-weight: 600;">
+                        👍 @prompt.VoteCount
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+}
+else
+{
+    <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 15px; margin: 25px 0; border-radius: 4px;">
+        <p style="margin: 0; color: #92400e; font-size: 14px;">
+            No trending prompts this week. Be the first to create something amazing!
+        </p>
+    </div>
+}
+
+<div class="text-center" style="margin: 30px 0;">
+    <a href="@Model.ExploreUrl" class="button">Explore All Prompts</a>
+</div>
+
+<hr class="divider" />
+
+<h3 style="color: #1f2937; font-size: 18px; font-weight: 600; margin: 30px 0 15px 0;">
+    💡 Ways to Engage This Week
+</h3>
+
+<ul style="color: #4b5563; line-height: 1.8; margin-left: 20px;">
+    <li><strong>Try a trending prompt:</strong> Test out the popular prompts and share your results</li>
+    <li><strong>Share your expertise:</strong> Create a prompt for your favorite AI model or use case</li>
+    <li><strong>Help others:</strong> Leave thoughtful ratings and comments on prompts you try</li>
+    <li><strong>Build your collection:</strong> Bookmark prompts you want to reference later</li>
+</ul>
+
+<div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 25px 0; border-radius: 4px;">
+    <p style="margin: 0; color: #1e40af; font-size: 14px;">
+        <strong>💡 Pro Tip:</strong> The most successful prompts include clear descriptions, use case examples, and tags for easy discovery. 
+        When creating your next prompt, think about what would help others understand how to use it effectively!
+    </p>
+</div>
+
+<hr class="divider" />
+
+<p class="text-muted">
+    You're receiving this weekly digest because you have an active account on PromptVault. 
+    You can adjust your notification preferences, including digest frequency, in your 
+    <a href="https://promptvault.com/settings/notifications" style="color: #6366f1;">account settings</a>.
+</p>
+
+<p>
+    Have a great week! 🚀<br>
+    <em>The PromptVault Team</em>
+</p>

@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:import namespace="http://www.w3.org/XML/1998/namespace" />
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="metadata">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" />
+              </xsd:sequence>
+              <xsd:attribute name="name" use="required" type="xsd:string" />
+              <xsd:attribute name="type" type="xsd:string" />
+              <xsd:attribute name="mimetype" type="xsd:string" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="assembly">
+            <xsd:complexType>
+              <xsd:attribute name="alias" type="xsd:string" />
+              <xsd:attribute name="name" type="xsd:string" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+              <xsd:attribute ref="xml:space" msdata:Ordinal="5" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  
+  <!-- Field Requirements -->
+  <data name="FieldRequired" xml:space="preserve">
+    <value>The {0} field is required.</value>
+    <comment>Generic required field validation. {0} is the field name.</comment>
+  </data>
+  <data name="FieldTooShort" xml:space="preserve">
+    <value>The {0} field must be at least {1} characters long.</value>
+    <comment>Minimum length validation. {0} is field name, {1} is minimum length.</comment>
+  </data>
+  <data name="FieldTooLong" xml:space="preserve">
+    <value>The {0} field cannot exceed {1} characters.</value>
+    <comment>Maximum length validation. {0} is field name, {1} is maximum length.</comment>
+  </data>
+  <data name="FieldInvalidFormat" xml:space="preserve">
+    <value>The {0} field has an invalid format.</value>
+    <comment>Format validation. {0} is the field name.</comment>
+  </data>
+  
+  <!-- Range Validations -->
+  <data name="ValueOutOfRange" xml:space="preserve">
+    <value>The {0} must be between {1} and {2}.</value>
+    <comment>Range validation. {0} is field name, {1} is min, {2} is max.</comment>
+  </data>
+  <data name="ValueTooSmall" xml:space="preserve">
+    <value>The {0} must be at least {1}.</value>
+    <comment>Minimum value validation. {0} is field name, {1} is minimum.</comment>
+  </data>
+  <data name="ValueTooLarge" xml:space="preserve">
+    <value>The {0} cannot exceed {1}.</value>
+    <comment>Maximum value validation. {0} is field name, {1} is maximum.</comment>
+  </data>
+  
+  <!-- Prompt Validations -->
+  <data name="PromptTitleRequired" xml:space="preserve">
+    <value>Prompt title is required.</value>
+  </data>
+  <data name="PromptTitleTooShort" xml:space="preserve">
+    <value>Prompt title must be at least 5 characters long.</value>
+  </data>
+  <data name="PromptTitleTooLong" xml:space="preserve">
+    <value>Prompt title cannot exceed 200 characters.</value>
+  </data>
+  <data name="PromptContentRequired" xml:space="preserve">
+    <value>Prompt content is required.</value>
+  </data>
+  <data name="PromptContentTooShort" xml:space="preserve">
+    <value>Prompt content must be at least 10 characters long.</value>
+  </data>
+  <data name="PromptTypeRequired" xml:space="preserve">
+    <value>Prompt type is required.</value>
+  </data>
+  <data name="PromptTypeInvalid" xml:space="preserve">
+    <value>Invalid prompt type. Must be one of: Text, Code, Template, Workflow.</value>
+  </data>
+  
+  <!-- Comment Validations -->
+  <data name="CommentContentRequired" xml:space="preserve">
+    <value>Comment content is required.</value>
+  </data>
+  <data name="CommentContentTooShort" xml:space="preserve">
+    <value>Comment must be at least 1 character long.</value>
+  </data>
+  <data name="CommentContentTooLong" xml:space="preserve">
+    <value>Comment cannot exceed 2000 characters.</value>
+  </data>
+  <data name="CommentAuthorRequired" xml:space="preserve">
+    <value>Comment author name is required.</value>
+  </data>
+  
+  <!-- Rating Validations -->
+  <data name="RatingValueRequired" xml:space="preserve">
+    <value>Rating value is required.</value>
+  </data>
+  <data name="RatingValueInvalid" xml:space="preserve">
+    <value>Rating must be between 1 and 5 stars.</value>
+  </data>
+  
+  <!-- Vote Validations -->
+  <data name="VoteTypeRequired" xml:space="preserve">
+    <value>Vote type is required.</value>
+  </data>
+  <data name="VoteTypeInvalid" xml:space="preserve">
+    <value>Vote type must be either 'upvote' or 'downvote'.</value>
+  </data>
+  
+  <!-- User/Auth Validations -->
+  <data name="EmailAddressRequired" xml:space="preserve">
+    <value>Email address is required.</value>
+  </data>
+  <data name="EmailAddressInvalid" xml:space="preserve">
+    <value>Please enter a valid email address.</value>
+  </data>
+  <data name="PasswordRequired" xml:space="preserve">
+    <value>Password is required.</value>
+  </data>
+  <data name="PasswordTooShort" xml:space="preserve">
+    <value>Password must be at least 8 characters long.</value>
+  </data>
+  <data name="PasswordRequiresDigit" xml:space="preserve">
+    <value>Password must contain at least one digit (0-9).</value>
+  </data>
+  <data name="PasswordRequiresUppercase" xml:space="preserve">
+    <value>Password must contain at least one uppercase letter (A-Z).</value>
+  </data>
+  <data name="PasswordRequiresLowercase" xml:space="preserve">
+    <value>Password must contain at least one lowercase letter (a-z).</value>
+  </data>
+  <data name="PasswordRequiresNonAlphanumeric" xml:space="preserve">
+    <value>Password must contain at least one special character (!@#$%^&amp;*, etc.).</value>
+  </data>
+  <data name="PasswordsDoNotMatch" xml:space="preserve">
+    <value>Password and confirmation password do not match.</value>
+  </data>
+  <data name="UsernameRequired" xml:space="preserve">
+    <value>Username is required.</value>
+  </data>
+  <data name="UsernameTooShort" xml:space="preserve">
+    <value>Username must be at least 3 characters long.</value>
+  </data>
+  <data name="UsernameTooLong" xml:space="preserve">
+    <value>Username cannot exceed 50 characters.</value>
+  </data>
+  <data name="UsernameInvalidCharacters" xml:space="preserve">
+    <value>Username can only contain letters, numbers, underscores, and hyphens.</value>
+  </data>
+  
+  <!-- Session Validations -->
+  <data name="SessionIdRequired" xml:space="preserve">
+    <value>Session ID is required.</value>
+  </data>
+  <data name="SessionIdInvalid" xml:space="preserve">
+    <value>Invalid session ID format.</value>
+  </data>
+  
+  <!-- Pagination Validations -->
+  <data name="PageSizeInvalid" xml:space="preserve">
+    <value>Page size must be between 1 and 50.</value>
+  </data>
+  <data name="CursorInvalid" xml:space="preserve">
+    <value>Invalid pagination cursor.</value>
+  </data>
+  
+  <!-- Moderation Validations -->
+  <data name="FlagReasonRequired" xml:space="preserve">
+    <value>Flag reason is required.</value>
+  </data>
+  <data name="FlagReasonTooLong" xml:space="preserve">
+    <value>Flag reason cannot exceed 500 characters.</value>
+  </data>
+  <data name="ModerationActionRequired" xml:space="preserve">
+    <value>Moderation action is required.</value>
+  </data>
+  <data name="ModerationActionInvalid" xml:space="preserve">
+    <value>Invalid moderation action. Must be one of: Approve, Hide, Delete.</value>
+  </data>
+</root>

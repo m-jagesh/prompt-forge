@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PromptVault.Domain\PromptVault.Domain.csproj" />
+    <ProjectReference Include="..\PromptVault.Contracts\PromptVault.Contracts.csproj" />
+    <!-- Note: Core is NOT referenced to avoid circular dependency -->
+    <!-- Core → Infrastructure → Application would create a cycle -->
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FluentValidation" Version="11.9.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,136 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Caching.Memory;
+using PromptVault.Contracts.Voting.Requests;
+using PromptVault.Contracts.Voting.Responses;
+using PromptVault.Api.Middleware;
+using PromptVault.Core.Interfaces.Services;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Controller for voting and rating operations
+/// </summary>
+[ApiController]
+[Route("api/v1/prompts/{promptId}")]
+public class VotesController : ControllerBase
+{
+    private readonly IPromptService _promptService;
+    private readonly IMemoryCache _cache;
+    private readonly ILogger<VotesController> _logger;
+
+    public VotesController(
+        IPromptService promptService,
+        IMemoryCache cache,
+        ILogger<VotesController> logger
+    )
+    {
+        _promptService = promptService;
+        _cache = cache;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Submit a vote (upvote/downvote) for a prompt
+    /// </summary>
+    /// <param name="promptId">Prompt ID</param>
+    /// <param name="request">Vote request with vote type</param>
+    /// <returns>Vote result with updated counters</returns>
+    /// <response code="200">Vote successfully cast/changed/removed</response>
+    /// <response code="400">Invalid request (missing session ID or invalid vote type)</response>
+    /// <response code="403">Admin/Moderator roles are not allowed to create content</response>
+    /// <response code="404">Prompt not found</response>
+    /// <response code="429">Rate limit exceeded</response>
+    /// <response code="500">Internal server error</response>
+    [Authorize(Policy = "ContentCreationAllowed")]
+    [HttpPost("votes")]
+    [EnableRateLimiting("PromptVoting")]
+    [ProducesResponseType(typeof(VoteResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> SubmitVote(
+        [FromRoute] Guid promptId,
+        [FromBody] VoteRequest request
+    )
+    {
+        _logger.LogInformation(
+            "Submitting vote: PromptId={PromptId}, VoteType={VoteType}",
+            promptId,
+            request.VoteType
+        );
+
+        // Get session ID from HttpContext (set by SessionMiddleware)
+        var sessionId = HttpContext.Items["SessionId"] as Guid?;
+        if (!sessionId.HasValue)
+        {
+            _logger.LogWarning(
+                "Vote submission failed: Missing session ID for PromptId={PromptId}",
+                promptId
+            );
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/missing-session",
+                    Title = "Session ID Missing",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = "Session ID is required to submit a vote",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        try
+        {
+            var (action, upvotes, downvotes) = await _promptService.SubmitVoteAsync(
+                promptId,
+                sessionId.Value,
+                request.VoteType
+            );
+
+            _logger.LogInformation(
+                "Vote submitted successfully: PromptId={PromptId}, SessionId={SessionId}, Action={Action}, Upvotes={Upvotes}, Downvotes={Downvotes}",
+                promptId,
+                sessionId,
+                action,
+                upvotes,
+                downvotes
+            );
+
+            // Invalidate cache for this prompt
+            ResponseCachingMiddleware.InvalidatePromptCache(_cache, promptId);
+
+            return Ok(
+                new
+                {
+                    action = action,
+                    voteType = request.VoteType,
+                    upvotes = upvotes,
+                    downvotes = downvotes,
+                }
+            );
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogWarning(
+                "Vote submission failed: Prompt not found, PromptId={PromptId}",
+                promptId
+            );
+
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/not-found",
+                    Title = "Prompt Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+}

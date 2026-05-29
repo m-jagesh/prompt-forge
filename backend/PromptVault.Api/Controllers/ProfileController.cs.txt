@@ -1,0 +1,109 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Contracts.Common.Responses;
+using PromptVault.Infrastructure.Persistence;
+using PromptVault.Infrastructure.Persistence.Legacy.Entities;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Controller for user profile operations
+/// </summary>
+[ApiController]
+[Route("api/v1/profile")]
+[Authorize]
+public class ProfileController : ControllerBase
+{
+    private readonly UserManager<ApplicationUser> _userManager;
+    private readonly PromptVaultDbContext _context;
+    private readonly ILogger<ProfileController> _logger;
+
+    public ProfileController(
+        UserManager<ApplicationUser> userManager,
+        PromptVaultDbContext context,
+        ILogger<ProfileController> logger
+    )
+    {
+        _userManager = userManager;
+        _context = context;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Get current user's profile statistics
+    /// </summary>
+    /// <returns>Profile statistics including prompts created, bookmarks, views, votes</returns>
+    /// <response code="200">Returns the user's profile statistics</response>
+    /// <response code="401">User is not authenticated</response>
+    [HttpGet("stats")]
+    [ProducesResponseType(typeof(ProfileStatsResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<ProfileStatsResponse>> GetProfileStats()
+    {
+        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (userId == null)
+        {
+            _logger.LogWarning("GetProfileStats called without valid user ID in claims");
+            return Unauthorized();
+        }
+
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user == null)
+        {
+            _logger.LogWarning("GetProfileStats: User {UserId} not found", userId);
+            return Unauthorized();
+        }
+
+        // Get prompt statistics
+        var promptStats = await _context
+            .Prompts.Where(p => p.OwnerUserId == userId)
+            .Select(p => new
+            {
+                p.ViewCount,
+                p.Upvotes,
+                p.Downvotes,
+                p.AverageRating,
+            })
+            .ToListAsync();
+
+        var promptsCreated = promptStats.Count;
+        var totalViews = promptStats.Sum(p => p.ViewCount);
+        var totalUpvotes = promptStats.Sum(p => p.Upvotes);
+        var totalDownvotes = promptStats.Sum(p => p.Downvotes);
+
+        // Calculate average rating across all prompts (weighted by prompt count)
+        var ratingsWithValues = promptStats.Where(p => p.AverageRating.HasValue).ToList();
+        var averageRating = ratingsWithValues.Any()
+            ? (decimal?)ratingsWithValues.Average(p => (decimal)p.AverageRating!.Value)
+            : null;
+
+        // Get bookmark count
+        var bookmarkCount = await _context.Bookmarks.Where(b => b.UserId == userId).CountAsync();
+
+        var response = new ProfileStatsResponse
+        {
+            DisplayName = user.DisplayName,
+            Email = user.Email!,
+            EmailVerifiedAt = user.EmailVerifiedAt,
+            LastLoginAt = user.LastLoginAt,
+            PromptsCreated = promptsCreated,
+            BookmarkCount = bookmarkCount,
+            TotalViews = totalViews,
+            TotalUpvotes = totalUpvotes,
+            TotalDownvotes = totalDownvotes,
+            AverageRating = averageRating,
+        };
+
+        _logger.LogInformation(
+            "GetProfileStats: User {UserId} - {PromptsCount} prompts, {BookmarkCount} bookmarks, {TotalViews} views",
+            userId,
+            promptsCreated,
+            bookmarkCount,
+            totalViews
+        );
+
+        return Ok(response);
+    }
+}

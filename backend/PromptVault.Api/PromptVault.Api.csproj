@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.0" />
+    <PackageReference Include="Scalar.AspNetCore" Version="1.2.42" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.0">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.0" />
+    <PackageReference Include="Polly" Version="8.6.4" />
+    <PackageReference Include="prometheus-net.AspNetCore" Version="8.2.1" />
+    <PackageReference Include="Serilog.AspNetCore" Version="9.0.0" />
+    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
+    <!-- Swashbuckle.AspNetCore 8.x removed temporarily - incompatible with Microsoft.OpenApi 2.0.0 -->
+    <!-- Story 02.02 will restore with Swashbuckle 9.x or adopt built-in OpenAPI permanently -->
+    <!-- <PackageReference Include="Swashbuckle.AspNetCore" Version="8.0.2" /> -->
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.0" />
+    <PackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.15.0" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.15.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Phase 3: Re-enabled Nov 4, 2025 after Data project fixed (Task 3.1 complete) -->
+    <ProjectReference Include="..\PromptVault.Core\PromptVault.Core.csproj" />
+    <ProjectReference Include="..\PromptVault.Contracts\PromptVault.Contracts.csproj" />
+    <!-- Phase 2: DDD Application Layer -->
+    <ProjectReference Include="..\PromptVault.Application\PromptVault.Application.csproj" />
+    <ProjectReference Include="..\PromptVault.Infrastructure\PromptVault.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

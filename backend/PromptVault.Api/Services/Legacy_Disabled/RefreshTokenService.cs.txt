@@ -1,0 +1,221 @@
+using PromptVault.Core.Interfaces.Services;
+using System.Security.Cryptography;
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Data;
+using PromptVault.Data.Entities;
+
+namespace PromptVault.Api.Services;
+
+/// <summary>
+/// Service implementation for refresh token operations using primary constructor pattern
+/// </summary>
+/// <param name="db">Database context for data access</param>
+/// <param name="logger">Logger for diagnostic messages</param>
+/// <param name="configuration">Configuration provider for JWT settings</param>
+public class RefreshTokenService(
+    PromptVaultDbContext db,
+    ILogger<RefreshTokenService> logger,
+    IConfiguration configuration) : IRefreshTokenService
+{
+    public async Task<RefreshToken> PersistAsync(
+        string userId,
+        string refreshToken,
+        string ipAddress,
+        CancellationToken ct = default
+    )
+    {
+        var refreshTokenDays = configuration.GetValue<int>("Jwt:RefreshTokenDays", 30);
+
+        var entity = new RefreshToken
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TokenHash = Hash(refreshToken),
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(refreshTokenDays),
+            CreatedByIp = ipAddress,
+        };
+
+        db.RefreshTokens.Add(entity);
+        await db.SaveChangesAsync(ct);
+
+        logger.LogInformation(
+            "Refresh token created for user {UserId}, expires {ExpiresAt}",
+            userId,
+            entity.ExpiresAt
+        );
+
+        return entity;
+    }
+
+    public async Task<RefreshToken?> GetAsync(
+        string userId,
+        string tokenHash,
+        CancellationToken ct = default
+    )
+    {
+        var hashed = Hash(tokenHash);
+        return await db.RefreshTokens.FirstOrDefaultAsync(
+            r => r.UserId == userId && r.TokenHash == hashed,
+            ct
+        );
+    }
+
+    public async Task<(bool IsValid, RefreshToken? Token, string? ErrorCode)> ValidateAsync(
+        string userId,
+        string refreshToken,
+        CancellationToken ct = default
+    )
+    {
+        var hashed = Hash(refreshToken);
+        var token = await db.RefreshTokens.FirstOrDefaultAsync(
+            r => r.UserId == userId && r.TokenHash == hashed,
+            ct
+        );
+
+        if (token == null)
+        {
+            logger.LogWarning("Refresh token not found for user {UserId}", userId);
+            return (false, null, "TOKEN_NOT_FOUND");
+        }
+
+        if (token.RevokedAt != null)
+        {
+            logger.LogWarning("Attempted use of revoked refresh token for user {UserId}", userId);
+            return (false, token, "TOKEN_REVOKED");
+        }
+
+        if (token.ReplacedByTokenHash != null)
+        {
+            logger.LogWarning(
+                "Attempted use of replaced refresh token for user {UserId} - possible replay attack",
+                userId
+            );
+            // Token was rotated - revoke entire chain for security
+            await RevokeChainAsync(userId, refreshToken, "Replay_attack_detected", ct);
+            return (false, token, "TOKEN_REPLACED");
+        }
+
+        if (token.ExpiresAt <= DateTime.UtcNow)
+        {
+            logger.LogInformation("Refresh token expired for user {UserId}", userId);
+            return (false, token, "TOKEN_EXPIRED");
+        }
+
+        return (true, token, null);
+    }
+
+    public async Task<RefreshToken> RotateAsync(
+        RefreshToken oldToken,
+        string newRefreshToken,
+        string ipAddress,
+        CancellationToken ct = default
+    )
+    {
+        var refreshTokenDays = configuration.GetValue<int>("Jwt:RefreshTokenDays", 30);
+        var newTokenHash = Hash(newRefreshToken);
+
+        // Mark old token as replaced
+        oldToken.ReplacedByTokenHash = newTokenHash;
+        oldToken.ReplacedAt = DateTime.UtcNow;
+
+        // Create new token
+        var newToken = new RefreshToken
+        {
+            Id = Guid.NewGuid(),
+            UserId = oldToken.UserId,
+            TokenHash = newTokenHash,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddDays(refreshTokenDays),
+            CreatedByIp = ipAddress,
+            ReplacesTokenHash = oldToken.TokenHash,
+        };
+
+        db.RefreshTokens.Add(newToken);
+        await db.SaveChangesAsync(ct);
+
+        logger.LogInformation("Refresh token rotated for user {UserId}", oldToken.UserId);
+
+        return newToken;
+    }
+
+    public async Task RevokeChainAsync(
+        string userId,
+        string tokenHash,
+        string? reason = null,
+        CancellationToken ct = default
+    )
+    {
+        var hashed = Hash(tokenHash);
+
+        // Find the token and all tokens in its replacement chain
+        var tokens = await db
+            .RefreshTokens.Where(r =>
+                r.UserId == userId
+                && (
+                    r.TokenHash == hashed
+                    || r.ReplacedByTokenHash == hashed
+                    || r.ReplacesTokenHash == hashed
+                )
+            )
+            .ToListAsync(ct);
+
+        if (!tokens.Any())
+        {
+            logger.LogWarning("No tokens found to revoke for user {UserId}", userId);
+            return;
+        }
+
+        foreach (var token in tokens)
+        {
+            if (token.RevokedAt == null)
+            {
+                token.RevokedAt = DateTime.UtcNow;
+                token.RevokedReason = reason;
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        logger.LogInformation(
+            "Revoked {Count} tokens for user {UserId}, reason: {Reason}",
+            tokens.Count,
+            userId,
+            reason ?? "user_logout"
+        );
+    }
+
+    public async Task RevokeAllForUserAsync(
+        string userId,
+        string? reason = null,
+        CancellationToken ct = default
+    )
+    {
+        var tokens = await db
+            .RefreshTokens.Where(r => r.UserId == userId && r.RevokedAt == null)
+            .ToListAsync(ct);
+
+        foreach (var token in tokens)
+        {
+            token.RevokedAt = DateTime.UtcNow;
+            token.RevokedReason = reason;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        logger.LogInformation(
+            "Revoked all {Count} tokens for user {UserId}, reason: {Reason}",
+            tokens.Count,
+            userId,
+            reason ?? "security_action"
+        );
+    }
+
+    private static string Hash(string value)
+    {
+        using var sha = SHA256.Create();
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        var hash = sha.ComputeHash(bytes);
+        return Convert.ToBase64String(hash);
+    }
+}

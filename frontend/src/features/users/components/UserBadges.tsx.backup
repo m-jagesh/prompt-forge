@@ -1,0 +1,199 @@
+import { Badge } from '@shared/ui/badge';
+import { Button } from '@shared/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@shared/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@shared/ui/dialog';
+import { formatDistanceToNow } from 'date-fns';
+import { Award } from '@shared/icons';
+import { useState } from 'react';
+
+interface BadgeData {
+  badgeId: string;
+  name: string;
+  description: string;
+  iconName: string;
+  category: string;
+  points: number;
+  awardedAt: string;
+}
+
+interface UserBadgesProps {
+  badges: BadgeData[];
+  showAll?: boolean;
+  maxDisplay?: number;
+}
+
+/**
+ * User badges component - displays achievement badges
+ * FEATURE_026: Public user profiles - Badge showcase
+ */
+export function UserBadges({ badges, showAll = false, maxDisplay = 10 }: UserBadgesProps) {
+  const [selectedBadge, setSelectedBadge] = useState<BadgeData | null>(null);
+
+  const displayedBadges = showAll ? badges : badges.slice(0, maxDisplay);
+  const hasMore = badges.length > maxDisplay && !showAll;
+
+  if (badges.length === 0) {
+    return null;
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between">
+            <CardTitle className="flex items-center gap-2">
+              <Award className="h-5 w-5" />
+              Achievements
+              <span className="text-sm font-normal text-muted-foreground">({badges.length})</span>
+            </CardTitle>
+            {hasMore && (
+              <Button variant="ghost" size="sm">
+                Show All ({badges.length})
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="flex flex-wrap gap-2">
+            {displayedBadges.map((badge) => (
+              <BadgeItem
+                key={badge.badgeId}
+                badge={badge}
+                onClick={() => setSelectedBadge(badge)}
+              />
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Badge Detail Modal */}
+      <BadgeModal
+        badge={selectedBadge}
+        open={selectedBadge !== null}
+        onClose={() => setSelectedBadge(null)}
+      />
+    </>
+  );
+}
+
+interface BadgeItemProps {
+  badge: BadgeData;
+  onClick: () => void;
+}
+
+function BadgeItem({ badge, onClick }: BadgeItemProps) {
+  const categoryColors: Record<string, string> = {
+    Engagement: 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/20',
+    Quality: 'bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/20',
+    Milestone: 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400 border-yellow-500/20',
+    Social: 'bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/20',
+  };
+
+  const colorClass = categoryColors[badge.category] || 'bg-secondary text-secondary-foreground';
+
+  return (
+    <Badge
+      variant="secondary"
+      className={`gap-2 py-2 px-3 text-sm cursor-pointer hover:scale-105 transition-transform border ${colorClass}`}
+      onClick={onClick}
+      title={badge.description}
+    >
+      <Award className="h-4 w-4" />
+      {badge.name}
+      <span className="text-xs opacity-75">+{badge.points}</span>
+    </Badge>
+  );
+}
+
+interface BadgeModalProps {
+  badge: BadgeData | null;
+  open: boolean;
+  onClose: () => void;
+}
+
+function BadgeModal({ badge, open, onClose }: BadgeModalProps) {
+  if (!badge) return null;
+
+  const categoryDescriptions: Record<string, string> = {
+    Engagement: 'Active participation in the community',
+    Quality: 'High-quality content contributions',
+    Milestone: 'Achievement of significant milestones',
+    Social: 'Social interactions and community building',
+  };
+
+  const categoryColors: Record<string, string> = {
+    Engagement: 'text-blue-600 dark:text-blue-400',
+    Quality: 'text-purple-600 dark:text-purple-400',
+    Milestone: 'text-yellow-600 dark:text-yellow-400',
+    Social: 'text-green-600 dark:text-green-400',
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onClose}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <div className="flex items-center justify-center mb-4">
+            <div className="h-20 w-20 rounded-full bg-gradient-to-br from-primary/20 to-primary/40 flex items-center justify-center">
+              <Award className="h-10 w-10 text-primary" />
+            </div>
+          </div>
+          <DialogTitle className="text-center text-2xl">{badge.name}</DialogTitle>
+          <DialogDescription className="text-center">{badge.description}</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          {/* Category */}
+          <div className="flex items-center justify-between py-3 border-t">
+            <span className="text-sm font-medium">Category</span>
+            <Badge variant="outline" className={categoryColors[badge.category]}>
+              {badge.category}
+            </Badge>
+          </div>
+
+          {/* Category Description */}
+          <div className="py-3 border-t">
+            <p className="text-sm text-muted-foreground">
+              {categoryDescriptions[badge.category] || 'Achievement badge'}
+            </p>
+          </div>
+
+          {/* Points */}
+          <div className="flex items-center justify-between py-3 border-t">
+            <span className="text-sm font-medium">Reputation Points</span>
+            <span className="text-lg font-bold text-primary">+{badge.points}</span>
+          </div>
+
+          {/* Earned Date */}
+          <div className="flex items-center justify-between py-3 border-t">
+            <span className="text-sm font-medium">Earned</span>
+            <span className="text-sm text-muted-foreground">
+              {formatDistanceToNow(new Date(badge.awardedAt), { addSuffix: true })}
+            </span>
+          </div>
+
+          {/* Exact Date */}
+          <div className="flex items-center justify-between py-3 border-t">
+            <span className="text-sm font-medium">Date</span>
+            <span className="text-sm text-muted-foreground">
+              {new Date(badge.awardedAt).toLocaleDateString('en-US', {
+                year: 'numeric',
+                month: 'long',
+                day: 'numeric',
+              })}
+            </span>
+          </div>
+        </div>
+
+        <Button onClick={onClose} className="w-full mt-4">
+          Close
+        </Button>
+      </DialogContent>
+    </Dialog>
+  );
+}

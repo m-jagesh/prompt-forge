@@ -1,0 +1,243 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Data;
+using PromptVault.Data.Entities;
+using System.Security.Claims;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// User-facing endpoints for flagging content for moderation
+/// </summary>
+[ApiController]
+[Route("api/v1/flags")]
+[Authorize] // Require authentication for flagging
+public class FlagsController : ControllerBase
+{
+    private readonly PromptVaultDbContext _context;
+    private readonly ILogger<FlagsController> _logger;
+
+    public FlagsController(
+        PromptVaultDbContext context,
+        ILogger<FlagsController> logger)
+    {
+        _context = context;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Flag a prompt for moderation review
+    /// </summary>
+    /// <param name="request">Flag details including prompt ID and reason</param>
+    [HttpPost("prompts")]
+    [ProducesResponseType(typeof(FlagResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<FlagResponse>> FlagPrompt([FromBody] FlagPromptRequest request)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        
+        if (string.IsNullOrEmpty(userId))
+        {
+            return Unauthorized(new { message = "User not authenticated" });
+        }
+
+        // Validate reason
+        var validReasons = new[] { "spam", "offensive", "copyright", "misleading", "other" };
+        if (!validReasons.Contains(request.Reason.ToLower()))
+        {
+            return BadRequest(new { message = $"Invalid reason. Must be one of: {string.Join(", ", validReasons)}" });
+        }
+
+        // Validate prompt exists
+        var prompt = await _context.Prompts
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == request.PromptId);
+            
+        if (prompt == null)
+        {
+            return NotFound(new { message = "Prompt not found" });
+        }
+
+        // Check for duplicate flag (same user flagging same prompt)
+        var existingFlag = await _context.ModerationFlags
+            .AnyAsync(f => f.PromptId == request.PromptId && 
+                          f.ReportedByUserId == userId &&
+                          f.Status == "pending");
+
+        if (existingFlag)
+        {
+            return Conflict(new { message = "You have already flagged this prompt" });
+        }
+
+        var flag = new ModerationFlag
+        {
+            Id = Guid.NewGuid().ToString(),
+            PromptId = request.PromptId,
+            ReportedByUserId = userId,
+            Reason = request.Reason.ToLower(),
+            Details = request.Details,
+            Status = "pending",
+            CreatedAt = DateTime.UtcNow
+        };
+
+        _context.ModerationFlags.Add(flag);
+        await _context.SaveChangesAsync();
+
+        _logger.LogInformation(
+            "User {UserId} flagged prompt {PromptId} for reason: {Reason}",
+            userId, request.PromptId, request.Reason
+        );
+
+        var response = new FlagResponse
+        {
+            Id = flag.Id,
+            Status = flag.Status,
+            Message = "Thank you for reporting this content. Our moderation team will review it shortly."
+        };
+
+        return CreatedAtAction(nameof(GetFlagStatus), new { id = flag.Id }, response);
+    }
+
+    /// <summary>
+    /// Flag a comment for moderation review
+    /// </summary>
+    /// <param name="request">Flag details including comment ID and reason</param>
+    [HttpPost("comments")]
+    [ProducesResponseType(typeof(FlagResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<FlagResponse>> FlagComment([FromBody] FlagCommentRequest request)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        
+        if (string.IsNullOrEmpty(userId))
+        {
+            return Unauthorized(new { message = "User not authenticated" });
+        }
+
+        // Validate reason
+        var validReasons = new[] { "spam", "offensive", "harassment", "misleading", "other" };
+        if (!validReasons.Contains(request.Reason.ToLower()))
+        {
+            return BadRequest(new { message = $"Invalid reason. Must be one of: {string.Join(", ", validReasons)}" });
+        }
+
+        // Validate comment exists
+        var comment = await _context.Comments
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == request.CommentId);
+            
+        if (comment == null)
+        {
+            return NotFound(new { message = "Comment not found" });
+        }
+
+        // Check for duplicate flag
+        var existingFlag = await _context.ModerationFlags
+            .AnyAsync(f => f.CommentId == request.CommentId && 
+                          f.ReportedByUserId == userId &&
+                          f.Status == "pending");
+
+        if (existingFlag)
+        {
+            return Conflict(new { message = "You have already flagged this comment" });
+        }
+
+        var flag = new ModerationFlag
+        {
+            Id = Guid.NewGuid().ToString(),
+            CommentId = request.CommentId,
+            ReportedByUserId = userId,
+            Reason = request.Reason.ToLower(),
+            Details = request.Details,
+            Status = "pending",
+            CreatedAt = DateTime.UtcNow
+        };
+
+        _context.ModerationFlags.Add(flag);
+        await _context.SaveChangesAsync();
+
+        _logger.LogInformation(
+            "User {UserId} flagged comment {CommentId} for reason: {Reason}",
+            userId, request.CommentId, request.Reason
+        );
+
+        var response = new FlagResponse
+        {
+            Id = flag.Id,
+            Status = flag.Status,
+            Message = "Thank you for reporting this content. Our moderation team will review it shortly."
+        };
+
+        return CreatedAtAction(nameof(GetFlagStatus), new { id = flag.Id }, response);
+    }
+
+    /// <summary>
+    /// Get status of a flag submission
+    /// </summary>
+    /// <param name="id">Flag ID</param>
+    [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(FlagStatusResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<FlagStatusResponse>> GetFlagStatus(string id)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        
+        var flag = await _context.ModerationFlags
+            .AsNoTracking()
+            .FirstOrDefaultAsync(f => f.Id == id && f.ReportedByUserId == userId);
+
+        if (flag == null)
+        {
+            return NotFound(new { message = "Flag not found or you don't have permission to view it" });
+        }
+
+        var response = new FlagStatusResponse
+        {
+            Id = flag.Id,
+            Status = flag.Status,
+            Reason = flag.Reason,
+            CreatedAt = flag.CreatedAt,
+            ReviewedAt = flag.ReviewedAt,
+            Resolution = flag.ResolutionNotes
+        };
+
+        return Ok(response);
+    }
+}
+
+// DTOs
+public class FlagPromptRequest
+{
+    public Guid PromptId { get; set; }
+    public string Reason { get; set; } = string.Empty; // "spam", "offensive", "copyright", "misleading", "other"
+    public string? Details { get; set; }
+}
+
+public class FlagCommentRequest
+{
+    public Guid CommentId { get; set; }
+    public string Reason { get; set; } = string.Empty; // "spam", "offensive", "harassment", "misleading", "other"
+    public string? Details { get; set; }
+}
+
+public class FlagResponse
+{
+    public string Id { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+}
+
+public class FlagStatusResponse
+{
+    public string Id { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public DateTime? ReviewedAt { get; set; }
+    public string? Resolution { get; set; }
+}

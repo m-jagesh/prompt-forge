@@ -1,0 +1,306 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Data;
+using PromptVault.Data.Entities;
+using System.Security.Claims;
+
+namespace PromptVault.Api.Controllers.Admin;
+
+/// <summary>
+/// Admin endpoints for comment moderation
+/// </summary>
+[ApiController]
+[Route("api/v1/admin/comments")]
+[Authorize(Roles = "Admin,Moderator")]
+public class AdminCommentsController : ControllerBase
+{
+    private readonly PromptVaultDbContext _context;
+    private readonly ILogger<AdminCommentsController> _logger;
+
+    public AdminCommentsController(
+        PromptVaultDbContext context,
+        ILogger<AdminCommentsController> logger)
+    {
+        _context = context;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Hide a comment with moderation reason
+    /// </summary>
+    /// <param name="id">Comment ID</param>
+    /// <param name="request">Hide request with reason</param>
+    [HttpPut("{id:guid}/hide")]
+    [ProducesResponseType(typeof(CommentModerationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<CommentModerationResponse>> HideComment(
+        Guid id,
+        [FromBody] HideCommentRequest request)
+    {
+        var moderatorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        
+        if (string.IsNullOrEmpty(moderatorId))
+        {
+            return Unauthorized(new { message = "User not authenticated" });
+        }
+
+        var comment = await _context.Comments.FindAsync(id);
+        
+        if (comment == null)
+        {
+            return NotFound(new { message = "Comment not found" });
+        }
+
+        if (comment.IsHidden)
+        {
+            return BadRequest(new { message = "Comment is already hidden" });
+        }
+
+        // Hide the comment
+        comment.IsHidden = true;
+        comment.ModerationReason = request.Reason;
+        comment.ModeratedByUserId = moderatorId;
+        comment.ModeratedAt = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        // Log moderation action
+        var moderationAction = new ModerationAction
+        {
+            Id = Guid.NewGuid(),
+            ActionType = "hide_comment",
+            TargetType = "comment",
+            TargetId = id.ToString(),
+            TargetTitle = comment.CommentText.Length > 50 
+                ? comment.CommentText.Substring(0, 50) + "..." 
+                : comment.CommentText,
+            PerformedByUserId = moderatorId,
+            PerformedAt = DateTime.UtcNow,
+            Reason = request.Reason
+        };
+
+        _context.ModerationActions.Add(moderationAction);
+        await _context.SaveChangesAsync();
+
+        // Create audit event
+        var auditEvent = new AuditEvent
+        {
+            EventType = "CommentHidden",
+            UserId = moderatorId,
+            OccurredAt = DateTime.UtcNow,
+            MetadataJson = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                CommentId = id,
+                Reason = request.Reason,
+                PromptId = comment.PromptId
+            })
+        };
+        _context.AuditEvents.Add(auditEvent);
+        await _context.SaveChangesAsync();
+
+        _logger.LogInformation(
+            "Moderator {ModeratorId} hid comment {CommentId} with reason: {Reason}",
+            moderatorId, id, request.Reason
+        );
+
+        var response = new CommentModerationResponse
+        {
+            CommentId = id,
+            Action = "hide",
+            Success = true,
+            ModeratorId = moderatorId,
+            Timestamp = DateTime.UtcNow,
+            Message = "Comment hidden successfully"
+        };
+
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// Unhide a comment
+    /// </summary>
+    /// <param name="id">Comment ID</param>
+    [HttpPut("{id:guid}/unhide")]
+    [ProducesResponseType(typeof(CommentModerationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<CommentModerationResponse>> UnhideComment(Guid id)
+    {
+        var moderatorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        
+        if (string.IsNullOrEmpty(moderatorId))
+        {
+            return Unauthorized(new { message = "User not authenticated" });
+        }
+
+        var comment = await _context.Comments.FindAsync(id);
+        
+        if (comment == null)
+        {
+            return NotFound(new { message = "Comment not found" });
+        }
+
+        if (!comment.IsHidden)
+        {
+            return BadRequest(new { message = "Comment is not hidden" });
+        }
+
+        var previousReason = comment.ModerationReason;
+
+        // Unhide the comment
+        comment.IsHidden = false;
+        comment.ModerationReason = null;
+        comment.ModeratedByUserId = null;
+        comment.ModeratedAt = null;
+
+        await _context.SaveChangesAsync();
+
+        // Log moderation action
+        var moderationAction = new ModerationAction
+        {
+            Id = Guid.NewGuid(),
+            ActionType = "unhide_comment",
+            TargetType = "comment",
+            TargetId = id.ToString(),
+            TargetTitle = comment.CommentText.Length > 50 
+                ? comment.CommentText.Substring(0, 50) + "..." 
+                : comment.CommentText,
+            PerformedByUserId = moderatorId,
+            PerformedAt = DateTime.UtcNow,
+            Reason = $"Unhidden (was: {previousReason})"
+        };
+
+        _context.ModerationActions.Add(moderationAction);
+        await _context.SaveChangesAsync();
+
+        // Create audit event
+        var auditEvent = new AuditEvent
+        {
+            EventType = "CommentUnhidden",
+            UserId = moderatorId,
+            OccurredAt = DateTime.UtcNow,
+            MetadataJson = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                CommentId = id,
+                PreviousReason = previousReason,
+                PromptId = comment.PromptId
+            })
+        };
+        _context.AuditEvents.Add(auditEvent);
+        await _context.SaveChangesAsync();
+
+        _logger.LogInformation(
+            "Moderator {ModeratorId} unhid comment {CommentId}",
+            moderatorId, id
+        );
+
+        var response = new CommentModerationResponse
+        {
+            CommentId = id,
+            Action = "unhide",
+            Success = true,
+            ModeratorId = moderatorId,
+            Timestamp = DateTime.UtcNow,
+            Message = "Comment unhidden successfully"
+        };
+
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// Get flagged comments for moderation review
+    /// </summary>
+    /// <param name="page">Page number</param>
+    /// <param name="pageSize">Items per page</param>
+    [HttpGet("flagged")]
+    [ProducesResponseType(typeof(FlaggedCommentsResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<FlaggedCommentsResponse>> GetFlaggedComments(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20)
+    {
+        if (page < 1) page = 1;
+        if (pageSize < 1) pageSize = 20;
+        if (pageSize > 100) pageSize = 100;
+
+        // Get comments that have pending flags
+        var flaggedCommentIds = await _context.ModerationFlags
+            .Where(f => f.CommentId != null && f.Status == "pending")
+            .Select(f => f.CommentId!.Value)
+            .Distinct()
+            .ToListAsync();
+
+        var query = _context.Comments
+            .Where(c => flaggedCommentIds.Contains(c.Id))
+            .Include(c => c.Prompt)
+            .AsNoTracking();
+
+        var totalCount = await query.CountAsync();
+
+        var comments = await query
+            .OrderByDescending(c => c.CreatedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(c => new FlaggedCommentItem
+            {
+                CommentId = c.Id,
+                CommentText = c.CommentText,
+                AuthorName = c.AuthorName,
+                PromptId = c.PromptId,
+                PromptTitle = c.Prompt.Title,
+                CreatedAt = c.CreatedAt,
+                IsHidden = c.IsHidden,
+                FlagCount = _context.ModerationFlags.Count(f => f.CommentId == c.Id && f.Status == "pending")
+            })
+            .ToListAsync();
+
+        var response = new FlaggedCommentsResponse
+        {
+            Comments = comments,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize,
+            TotalPages = (int)Math.Ceiling(totalCount / (double)pageSize)
+        };
+
+        return Ok(response);
+    }
+}
+
+// DTOs
+public class HideCommentRequest
+{
+    public string Reason { get; set; } = string.Empty;
+}
+
+public class CommentModerationResponse
+{
+    public Guid CommentId { get; set; }
+    public string Action { get; set; } = string.Empty;
+    public bool Success { get; set; }
+    public string ModeratorId { get; set; } = string.Empty;
+    public DateTime Timestamp { get; set; }
+    public string Message { get; set; } = string.Empty;
+}
+
+public class FlaggedCommentItem
+{
+    public Guid CommentId { get; set; }
+    public string CommentText { get; set; } = string.Empty;
+    public string AuthorName { get; set; } = string.Empty;
+    public Guid PromptId { get; set; }
+    public string PromptTitle { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public bool IsHidden { get; set; }
+    public int FlagCount { get; set; }
+}
+
+public class FlaggedCommentsResponse
+{
+    public List<FlaggedCommentItem> Comments { get; set; } = new();
+    public int TotalCount { get; set; }
+    public int Page { get; set; }
+    public int PageSize { get; set; }
+    public int TotalPages { get; set; }
+}

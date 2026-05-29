@@ -1,0 +1,215 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using PromptVault.Contracts.Ownership.Requests;
+using PromptVault.Contracts.Ownership.Responses;
+using PromptVault.Contracts.Ownership.Events;
+using PromptVault.Api.Infrastructure.AuditLogger;
+using PromptVault.Api.Infrastructure.Metrics;
+using PromptVault.Infrastructure.Persistence.Legacy.Entities;
+using PromptVault.Infrastructure.Persistence.Repositories;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Controller for legacy session claim operations.
+/// </summary>
+[ApiController]
+[Route("api/v1/ownership")]
+[Authorize]
+public class ClaimSessionController : ControllerBase
+{
+    private readonly ILegacySessionRepository _legacySessionRepository;
+    private readonly UserManager<ApplicationUser> _userManager;
+    private readonly IAuditLogger _auditLogger;
+    private readonly IMetricsRegistry _metrics;
+    private readonly ILogger<ClaimSessionController> _logger;
+
+    public ClaimSessionController(
+        ILegacySessionRepository legacySessionRepository,
+        UserManager<ApplicationUser> userManager,
+        IAuditLogger auditLogger,
+        IMetricsRegistry metrics,
+        ILogger<ClaimSessionController> logger
+    )
+    {
+        _legacySessionRepository = legacySessionRepository;
+        _userManager = userManager;
+        _auditLogger = auditLogger;
+        _metrics = metrics;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Claims ownership of prompts from a legacy anonymous session.
+    /// This endpoint is idempotent - calling it multiple times with the same session ID
+    /// will not create duplicates.
+    /// </summary>
+    /// <param name="request">The claim session request containing the legacy session ID.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Result of the claim operation including count of prompts claimed.</returns>
+    [HttpPost("claim-session")]
+    public async Task<IActionResult> ClaimSession(
+        [FromBody] ClaimSessionRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        // Get current user ID from claims
+        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrEmpty(userId))
+        {
+            _logger.LogWarning("Claim session attempted without valid user ID in claims");
+            return Unauthorized(new { message = "User not authenticated." });
+        }
+
+        // Verify user exists and is verified
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user == null)
+        {
+            _logger.LogWarning("Claim session attempted for non-existent user {UserId}", userId);
+            return Unauthorized(new { message = "User not found." });
+        }
+
+        if (!user.EmailConfirmed)
+        {
+            _logger.LogWarning("Unverified user {UserId} attempted to claim session", userId);
+            return StatusCode(
+                403,
+                new { message = "Email verification required before claiming prompts." }
+            );
+        }
+
+        try
+        {
+            // Attempt to claim prompts
+            var claimedCount = await _legacySessionRepository.ClaimPromptsAsync(
+                userId,
+                request.LegacySessionId,
+                cancellationToken
+            );
+
+            // Determine response message based on result
+            string message;
+            bool success;
+
+            if (claimedCount == 0)
+            {
+                // Check if already claimed by this user
+                if (user.ClaimedLegacySessionId?.ToString() == request.LegacySessionId)
+                {
+                    message = "Session already claimed by you. No new prompts to claim.";
+                    success = true;
+                }
+                else
+                {
+                    message = "No prompts found for this session.";
+                    success = true; // Not an error, just no data
+                }
+
+                _logger.LogInformation(
+                    "User {UserId} claim session {SessionId} resulted in 0 prompts (already claimed or no data)",
+                    userId,
+                    request.LegacySessionId
+                );
+            }
+            else
+            {
+                message = $"Successfully claimed {claimedCount} prompt(s).";
+                success = true;
+
+                // Increment metrics
+                _metrics.IncrementClaimCounter();
+
+                _logger.LogInformation(
+                    "User {UserId} successfully claimed {Count} prompts from session {SessionId}",
+                    userId,
+                    claimedCount,
+                    request.LegacySessionId
+                );
+
+                // Audit log
+                await _auditLogger.LogAsync(
+                    eventType: "PromptsClaimed",
+                    userId: userId,
+                    sessionId: null,
+                    promptId: null,
+                    metadata: new Dictionary<string, string>
+                    {
+                        ["legacy_session_id"] = request.LegacySessionId,
+                        ["claimed_count"] = claimedCount.ToString(),
+                    },
+                    ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    ct: cancellationToken
+                );
+            }
+
+            return Ok(
+                new ClaimSessionResponse
+                {
+                    Success = success,
+                    Message = message,
+                    ClaimedPromptCount = claimedCount,
+                }
+            );
+        }
+        catch (InvalidOperationException ex)
+            when (ex.Message.Contains("already been claimed by another user"))
+        {
+            // Another user has already claimed this session
+            _logger.LogWarning(
+                "User {UserId} attempted to claim session {SessionId} already claimed by another user",
+                userId,
+                request.LegacySessionId
+            );
+
+            return StatusCode(
+                409,
+                new ClaimSessionResponse
+                {
+                    Success = false,
+                    Message = "This session has already been claimed by another user.",
+                    ClaimedPromptCount = 0,
+                }
+            );
+        }
+        catch (ArgumentException ex)
+        {
+            // Invalid session ID format or parameters
+            _logger.LogWarning(
+                "User {UserId} provided invalid session ID {SessionId}: {Error}",
+                userId,
+                request.LegacySessionId,
+                ex.Message
+            );
+
+            return BadRequest(
+                new ClaimSessionResponse
+                {
+                    Success = false,
+                    Message = ex.Message,
+                    ClaimedPromptCount = 0,
+                }
+            );
+        }
+        catch (Exception ex)
+        {
+            // Unexpected error
+            _logger.LogError(
+                ex,
+                "Unexpected error claiming session {SessionId} for user {UserId}",
+                request.LegacySessionId,
+                userId
+            );
+
+            return StatusCode(
+                500,
+                new ClaimSessionResponse
+                {
+                    Success = false,
+                    Message = "An unexpected error occurred while claiming prompts.",
+                    ClaimedPromptCount = 0,
+                }
+            );
+        }
+    }
+}

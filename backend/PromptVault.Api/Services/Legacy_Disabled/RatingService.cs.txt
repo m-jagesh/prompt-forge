@@ -1,0 +1,178 @@
+using PromptVault.Core.Interfaces.Services;
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Contracts.Ratings.Requests;
+using PromptVault.Contracts.Ratings.Responses;
+using PromptVault.Infrastructure.Persistence;
+using PromptVault.Infrastructure.Persistence.Legacy.Entities;
+
+namespace PromptVault.Api.Services;
+
+/// <summary>
+/// Service implementation for rating operations using primary constructor pattern
+/// </summary>
+/// <param name="dbContext">Database context for data access</param>
+/// <param name="logger">Logger for diagnostic messages</param>
+public class RatingService(
+    PromptVaultDbContext dbContext,
+    ILogger<RatingService> logger) : IRatingService
+{
+    /// <inheritdoc />
+    public async Task<RatingResponse> SubmitRatingAsync(
+        Guid promptId,
+        Guid sessionId,
+        int ratingValue
+    )
+    {
+        logger.LogInformation(
+            "Submitting rating: PromptId={PromptId}, SessionId={SessionId}, RatingValue={RatingValue}",
+            promptId,
+            sessionId,
+            ratingValue
+        );
+
+        // 1. Verify prompt exists
+        var prompt = await dbContext.Prompts.FindAsync(promptId);
+        if (prompt == null)
+        {
+            logger.LogWarning("Rating submission failed: Prompt {PromptId} not found", promptId);
+            throw new InvalidOperationException($"Prompt {promptId} not found");
+        }
+
+        // 2. Find existing rating for this session
+        var existingRating = await dbContext.Ratings.FirstOrDefaultAsync(r =>
+            r.PromptId == promptId && r.SessionId == sessionId
+        );
+
+        Rating? rating = null;
+        int retryCount = 0;
+        const int maxRetries = 2; // 0 = first attempt, 1 = retry
+
+        // 3. Upsert with optimistic locking retry per FR-016-A
+        while (retryCount < maxRetries)
+        {
+            try
+            {
+                if (existingRating != null)
+                {
+                    // UPDATE existing rating
+                    logger.LogDebug(
+                        "Updating existing rating {RatingId} for PromptId={PromptId}",
+                        existingRating.Id,
+                        promptId
+                    );
+
+                    existingRating.RatingValue = ratingValue;
+                    existingRating.UpdatedAt = DateTime.UtcNow;
+                    rating = existingRating;
+                }
+                else
+                {
+                    // INSERT new rating
+                    logger.LogDebug(
+                        "Creating new rating for PromptId={PromptId}, SessionId={SessionId}",
+                        promptId,
+                        sessionId
+                    );
+
+                    rating = new Rating
+                    {
+                        Id = Guid.NewGuid(),
+                        PromptId = promptId,
+                        SessionId = sessionId,
+                        RatingValue = ratingValue,
+                        RowVersion = null, // For SQLite, not auto-generated. PostgreSQL uses xmin instead.
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow,
+                    };
+
+                    dbContext.Ratings.Add(rating);
+                    existingRating = rating; // For potential retry
+                }
+
+                await dbContext.SaveChangesAsync();
+
+                logger.LogInformation(
+                    "Rating saved successfully: RatingId={RatingId}, PromptId={PromptId}",
+                    rating.Id,
+                    promptId
+                );
+
+                break; // Success - exit retry loop
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                retryCount++;
+
+                if (retryCount >= maxRetries)
+                {
+                    // Second failure - give up per FR-016-A
+                    logger.LogWarning(
+                        ex,
+                        "Concurrent update conflict after retry for PromptId={PromptId}, SessionId={SessionId}",
+                        promptId,
+                        sessionId
+                    );
+
+                    throw new InvalidOperationException(
+                        "Concurrent update conflict detected. Please try again.",
+                        ex
+                    );
+                }
+
+                // First failure - retry once
+                logger.LogDebug(
+                    "Concurrent update detected for PromptId={PromptId}, retrying (attempt {RetryCount})",
+                    promptId,
+                    retryCount
+                );
+
+                // Reload the entity to get the latest version
+                if (existingRating != null)
+                {
+                    await dbContext.Entry(existingRating).ReloadAsync();
+                }
+            }
+        }
+
+        // 4. Reload prompt to get updated statistics from database triggers
+        await dbContext.Entry(prompt).ReloadAsync();
+
+        logger.LogInformation(
+            "Rating submission complete: PromptId={PromptId}, AverageRating={AverageRating}, RatingCount={RatingCount}",
+            promptId,
+            prompt.AverageRating,
+            prompt.RatingCount
+        );
+
+        // 5. Return response with updated prompt stats
+        // rating is guaranteed to be non-null here due to loop logic
+        return new RatingResponse
+        {
+            Id = rating!.Id,
+            PromptId = rating.PromptId,
+            SessionId = rating.SessionId,
+            RatingValue = rating.RatingValue,
+            CreatedAt = rating.CreatedAt,
+            UpdatedAt = rating.UpdatedAt,
+            PromptStats = new PromptStatsResponse
+            {
+                AverageRating = prompt.AverageRating ?? 0m,
+                RatingCount = prompt.RatingCount,
+            },
+        };
+    }
+
+    /// <inheritdoc />
+    public async Task<Rating?> GetRatingAsync(Guid promptId, Guid sessionId)
+    {
+        logger.LogDebug(
+            "Fetching rating for PromptId={PromptId}, SessionId={SessionId}",
+            promptId,
+            sessionId
+        );
+
+        return await dbContext
+            .Ratings.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.PromptId == promptId && r.SessionId == sessionId);
+    }
+}

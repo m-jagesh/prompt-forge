@@ -1,0 +1,1945 @@
+using PromptVault.Core.Interfaces.Services;
+using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
+using Polly;
+using Polly.Retry;
+using PromptVault.Contracts.Comments.Requests;
+using PromptVault.Contracts.Comments.Responses;
+using PromptVault.Contracts.Common.Responses;
+using PromptVault.Contracts.Ownership.Requests;
+using PromptVault.Contracts.Ownership.Responses;
+using PromptVault.Contracts.Ownership.Events;
+using PromptVault.Contracts.Prompts.Requests;
+using PromptVault.Contracts.Prompts.Responses;
+using PromptVault.Contracts.Voting.Requests;
+using PromptVault.Contracts.Voting.Responses;
+using PromptVault.Infrastructure.Persistence;
+using PromptVault.Infrastructure.Persistence.Legacy.Entities;
+
+namespace PromptVault.Api.Services;
+
+/// <summary>
+/// Service implementation for prompt operations using primary constructor pattern
+/// </summary>
+/// <param name="dbContext">Database context for data access</param>
+/// <param name="logger">Logger for diagnostic messages</param>
+/// <param name="metricsRegistry">Metrics registry for performance tracking</param>
+public class PromptService(
+    PromptVaultDbContext dbContext,
+    ILogger<PromptService> logger,
+    Infrastructure.Metrics.IMetricsRegistry metricsRegistry) : IPromptService
+{
+    private const int MaxPageSize = 50;
+    private const int DefaultPageSize = 10;
+    private const int ClaimBatchSize = 100;
+
+    public async Task<(
+        List<PromptListItemResponse> Prompts,
+        PaginationMetaResponse Meta
+    )> GetPromptsAsync(
+        Guid? cursor = null,
+        int pageSize = DefaultPageSize,
+        string sort = "recent",
+        string? type = null,
+        string? currentUserId = null,
+        bool userIsAdmin = false
+    )
+    {
+        // Validate and clamp page size
+        pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
+
+        // Start with base query
+        var query = dbContext.Prompts.AsQueryable();
+
+        // Filter hidden content: exclude hidden prompts unless user is author or admin
+        query = query.Where(p => !p.IsHidden || p.OwnerUserId == currentUserId || userIsAdmin);
+
+        // Apply type filter if provided (exact match, case already handled by controller)
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            query = query.Where(p => p.PromptType == type);
+        }
+
+        // Apply cursor-based pagination
+        if (cursor.HasValue)
+        {
+            var cursorPrompt = await dbContext
+                .Prompts.AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == cursor.Value);
+
+            if (cursorPrompt != null)
+            {
+                query = sort.ToLowerInvariant() switch
+                {
+                    "popular" => query.Where(p =>
+                        (p.Upvotes - p.Downvotes) < (cursorPrompt.Upvotes - cursorPrompt.Downvotes)
+                        || (
+                            (p.Upvotes - p.Downvotes)
+                                == (cursorPrompt.Upvotes - cursorPrompt.Downvotes)
+                            && p.Id.CompareTo(cursor.Value) > 0
+                        )
+                    ),
+                    "toprated" => query.Where(p =>
+                        p.AverageRating < cursorPrompt.AverageRating
+                        || (
+                            p.AverageRating == cursorPrompt.AverageRating
+                            && p.Id.CompareTo(cursor.Value) > 0
+                        )
+                    ),
+                    "mostviewed" => query.Where(p =>
+                        p.ViewCount < cursorPrompt.ViewCount
+                        || (
+                            p.ViewCount == cursorPrompt.ViewCount
+                            && p.Id.CompareTo(cursor.Value) > 0
+                        )
+                    ),
+                    "mostcopied" => query.Where(p =>
+                        p.CopyCount < cursorPrompt.CopyCount
+                        || (
+                            p.CopyCount == cursorPrompt.CopyCount
+                            && p.Id.CompareTo(cursor.Value) > 0
+                        )
+                    ),
+                    "mostdiscussed" => query.Where(p =>
+                        p.Comments.Count < cursorPrompt.Comments.Count
+                        || (
+                            p.Comments.Count == cursorPrompt.Comments.Count
+                            && p.Id.CompareTo(cursor.Value) > 0
+                        )
+                    ),
+                    _ => query.Where(p =>
+                        p.CreatedAt < cursorPrompt.CreatedAt
+                        || (
+                            p.CreatedAt == cursorPrompt.CreatedAt
+                            && p.Id.CompareTo(cursor.Value) > 0
+                        )
+                    ),
+                };
+            }
+        }
+
+        // Apply sorting
+        query = sort.ToLowerInvariant() switch
+        {
+            "popular" => query.OrderByDescending(p => p.Upvotes - p.Downvotes).ThenBy(p => p.Id),
+            "toprated" => query
+                .OrderByDescending(p => (double)(p.AverageRating ?? 0))
+                .ThenBy(p => p.Id),
+            "mostviewed" => query
+                .OrderByDescending(p => p.ViewCount)
+                .ThenByDescending(p => p.CreatedAt)
+                .ThenBy(p => p.Id),
+            "mostcopied" => query
+                .OrderByDescending(p => p.CopyCount)
+                .ThenByDescending(p => p.CreatedAt)
+                .ThenBy(p => p.Id),
+            "mostdiscussed" => query
+                .OrderByDescending(p => p.Comments.Count)
+                .ThenByDescending(p => p.CreatedAt)
+                .ThenBy(p => p.Id),
+            _ => query.OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id),
+        };
+
+        // Fetch one extra item to determine if there are more pages
+        var prompts = await query
+            .AsNoTracking()
+            .Take(pageSize + 1)
+            .Select(p => new PromptListItemResponse
+            {
+                Id = p.Id,
+                Title = p.Title,
+                Description = p.Description,
+                PromptType = p.PromptType,
+                TargetModels = p.TargetModels ?? Array.Empty<string>(),
+                Languages = p.Languages ?? Array.Empty<string>(),
+                UseCaseTags = p.UseCaseTags,
+                Upvotes = p.Upvotes,
+                Downvotes = p.Downvotes,
+                ViewCount = p.ViewCount,
+                AverageRating = p.AverageRating,
+                RatingCount = p.RatingCount,
+                CommentCount = p.Comments.Count,
+                CopyCount = p.CopyCount,
+                CreatedAt = p.CreatedAt,
+                UpdatedAt = p.UpdatedAt,
+            })
+            .ToListAsync();
+
+        // Determine if there are more pages
+        var hasMore = prompts.Count > pageSize;
+        if (hasMore)
+        {
+            prompts = prompts.Take(pageSize).ToList();
+        }
+
+        // Create pagination metadata
+        var meta = new PaginationMetaResponse
+        {
+            Cursor = prompts.LastOrDefault()?.Id,
+            PageSize = pageSize,
+            HasMore = hasMore,
+            TotalCount = null, // Omit total count for performance (can be added later if needed)
+        };
+
+        logger.LogInformation(
+            "Retrieved {Count} prompts with sort={Sort}, cursor={Cursor}",
+            prompts.Count,
+            sort,
+            cursor
+        );
+
+        return (prompts, meta);
+    }
+
+    public async Task<PromptDetailResponse?> GetByIdAsync(Guid id, string? currentUserId = null, bool userIsAdmin = false)
+    {
+        var prompt = await dbContext.Prompts.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
+
+        if (prompt == null)
+        {
+            logger.LogWarning("Prompt not found: {PromptId}", id);
+            return null;
+        }
+
+        // Check if prompt is hidden and user is not authorized to view it
+        if (prompt.IsHidden && prompt.OwnerUserId != currentUserId && !userIsAdmin)
+        {
+            logger.LogWarning(
+                "Unauthorized access to hidden prompt {PromptId} by user {UserId}",
+                id,
+                currentUserId ?? "anonymous"
+            );
+            return null;
+        }
+
+        logger.LogInformation("Retrieved prompt {PromptId}", id);
+
+        return new PromptDetailResponse
+        {
+            Id = prompt.Id,
+            Title = prompt.Title,
+            Description = prompt.Description,
+            PromptText = prompt.PromptText,
+            PromptType = prompt.PromptType,
+            TargetModels = EnsureNonNullArray(prompt.TargetModels),
+            Languages = EnsureNonNullArray(prompt.Languages),
+            UseCaseTags = prompt.UseCaseTags,
+            Upvotes = prompt.Upvotes,
+            Downvotes = prompt.Downvotes,
+            ViewCount = prompt.ViewCount,
+            AverageRating = prompt.AverageRating,
+            RatingCount = prompt.RatingCount,
+            CopyCount = prompt.CopyCount,
+            AuthorSessionId = prompt.AuthorSessionId,
+            OwnerUserId = prompt.OwnerUserId,
+            OwnerName = prompt.OwnerName,
+            CreatedAt = prompt.CreatedAt,
+            UpdatedAt = prompt.UpdatedAt,
+            IsHidden = prompt.IsHidden,
+            ModerationReason = prompt.ModerationReason,
+            ModeratedByUserId = prompt.ModeratedByUserId,
+            ModeratedAt = prompt.ModeratedAt,
+        };
+    }
+
+    public async Task<PromptDetailResponse> CreatePromptAsync(
+        CreatePromptRequest request,
+        Guid sessionId
+    )
+    {
+        var now = DateTime.UtcNow;
+        var prompt = new Prompt
+        {
+            Id = Guid.NewGuid(),
+            Title = request.Title,
+            Description = request.Description,
+            PromptText = request.PromptText,
+            PromptType = request.PromptType,
+            TargetModels = request.TargetModels,
+            Languages = request.Languages,
+            UseCaseTags = request.UseCaseTags,
+            AuthorSessionId = sessionId,
+            CreatedAt = now,
+            UpdatedAt = now,
+            Upvotes = 0,
+            Downvotes = 0,
+            ViewCount = 0,
+            RatingCount = 0,
+            CopyCount = 0,
+        };
+
+        dbContext.Prompts.Add(prompt);
+        await dbContext.SaveChangesAsync();
+
+        logger.LogInformation(
+            "Created prompt {PromptId} by session {SessionId}",
+            prompt.Id,
+            sessionId
+        );
+
+        return new PromptDetailResponse
+        {
+            Id = prompt.Id,
+            Title = prompt.Title,
+            Description = prompt.Description,
+            PromptText = prompt.PromptText,
+            PromptType = prompt.PromptType,
+            TargetModels = EnsureNonNullArray(prompt.TargetModels),
+            Languages = EnsureNonNullArray(prompt.Languages),
+            UseCaseTags = prompt.UseCaseTags,
+            Upvotes = prompt.Upvotes,
+            Downvotes = prompt.Downvotes,
+            ViewCount = prompt.ViewCount,
+            AverageRating = prompt.AverageRating,
+            RatingCount = prompt.RatingCount,
+            CopyCount = prompt.CopyCount,
+            AuthorSessionId = prompt.AuthorSessionId,
+            OwnerUserId = prompt.OwnerUserId,
+            OwnerName = prompt.OwnerName,
+            CreatedAt = prompt.CreatedAt,
+            UpdatedAt = prompt.UpdatedAt,
+            IsHidden = prompt.IsHidden,
+            ModerationReason = prompt.ModerationReason,
+            ModeratedByUserId = prompt.ModeratedByUserId,
+            ModeratedAt = prompt.ModeratedAt,
+        };
+    }
+
+    public async Task<PromptDetailResponse?> UpdatePromptAsync(
+        Guid id,
+        UpdatePromptRequest request,
+        Guid sessionId
+    )
+    {
+        var prompt = await dbContext.Prompts.FirstOrDefaultAsync(p => p.Id == id);
+
+        if (prompt == null)
+        {
+            logger.LogWarning("Prompt not found for update: {PromptId}", id);
+            return null;
+        }
+
+        // Authorization check: only the author can update
+        if (prompt.AuthorSessionId != sessionId)
+        {
+            logger.LogWarning(
+                "Unauthorized update attempt for prompt {PromptId} by session {SessionId}",
+                id,
+                sessionId
+            );
+            return null;
+        }
+
+        // Note: Version snapshots are created automatically by PromptVersionInterceptor
+        // when SaveChangesAsync() is called, so we don't manually create them here
+
+        // Update fields
+        prompt.Title = request.Title;
+        prompt.Description = request.Description;
+        prompt.PromptText = request.PromptText;
+        prompt.PromptType = request.PromptType;
+        prompt.TargetModels = request.TargetModels;
+        prompt.Languages = request.Languages;
+        prompt.UseCaseTags = request.UseCaseTags;
+        prompt.UpdatedAt = DateTime.UtcNow;
+
+        await dbContext.SaveChangesAsync();
+
+        logger.LogInformation("Updated prompt {PromptId} by session {SessionId}", id, sessionId);
+
+        return new PromptDetailResponse
+        {
+            Id = prompt.Id,
+            Title = prompt.Title,
+            Description = prompt.Description,
+            PromptText = prompt.PromptText,
+            PromptType = prompt.PromptType,
+            TargetModels = EnsureNonNullArray(prompt.TargetModels),
+            Languages = EnsureNonNullArray(prompt.Languages),
+            UseCaseTags = prompt.UseCaseTags,
+            Upvotes = prompt.Upvotes,
+            Downvotes = prompt.Downvotes,
+            ViewCount = prompt.ViewCount,
+            AverageRating = prompt.AverageRating,
+            RatingCount = prompt.RatingCount,
+            CopyCount = prompt.CopyCount,
+            AuthorSessionId = prompt.AuthorSessionId,
+            OwnerUserId = prompt.OwnerUserId,
+            OwnerName = prompt.OwnerName,
+            CreatedAt = prompt.CreatedAt,
+            UpdatedAt = prompt.UpdatedAt,
+            IsHidden = prompt.IsHidden,
+            ModerationReason = prompt.ModerationReason,
+            ModeratedByUserId = prompt.ModeratedByUserId,
+            ModeratedAt = prompt.ModeratedAt,
+        };
+    }
+
+    public async Task<(
+        bool Success,
+        string? ErrorMessage,
+        int CommentsDeleted,
+        int RatingsDeleted,
+        int VotesDeleted,
+        int BookmarksDeleted
+    )> DeletePromptAsync(Guid id, Guid sessionId)
+    {
+        var prompt = await dbContext
+            .Prompts.Include(p => p.Comments)
+            .Include(p => p.Ratings)
+            .Include(p => p.Votes)
+            .Include(p => p.Bookmarks)
+            .FirstOrDefaultAsync(p => p.Id == id);
+
+        if (prompt == null)
+        {
+            logger.LogWarning("Prompt not found for delete: {PromptId}", id);
+            return (false, "Prompt not found", 0, 0, 0, 0);
+        }
+
+        // Authorization check: only the author can delete
+        if (prompt.AuthorSessionId != sessionId)
+        {
+            logger.LogWarning(
+                "Unauthorized delete attempt for prompt {PromptId} by session {SessionId}",
+                id,
+                sessionId
+            );
+            return (false, "Unauthorized", 0, 0, 0, 0);
+        }
+
+        // Count cascade deletions before removing (Feature 1.4: User Story 3)
+        var commentsCount = prompt.Comments.Count;
+        var ratingsCount = prompt.Ratings.Count;
+        var votesCount = prompt.Votes.Count;
+        var bookmarksCount = prompt.Bookmarks.Count;
+
+        logger.LogInformation(
+            "Deleting prompt {PromptId} with {CommentsCount} comments, {RatingsCount} ratings, {VotesCount} votes, {BookmarksCount} bookmarks",
+            id,
+            commentsCount,
+            ratingsCount,
+            votesCount,
+            bookmarksCount
+        );
+
+        dbContext.Prompts.Remove(prompt);
+        await dbContext.SaveChangesAsync();
+
+        logger.LogInformation("Deleted prompt {PromptId} by session {SessionId}", id, sessionId);
+
+        return (true, null, commentsCount, ratingsCount, votesCount, bookmarksCount);
+    }
+
+    public async Task<(string Action, int Upvotes, int Downvotes)> SubmitVoteAsync(
+        Guid promptId,
+        Guid sessionId,
+        string voteType
+    )
+    {
+        // Use transaction for atomic operations
+        await using var transaction = await dbContext.Database.BeginTransactionAsync();
+
+        try
+        {
+            // Check if prompt exists
+            var prompt = await dbContext.Prompts.FirstOrDefaultAsync(p => p.Id == promptId);
+            if (prompt == null)
+            {
+                throw new InvalidOperationException($"Prompt {promptId} not found");
+            }
+
+            // Check for existing vote
+            var existingVote = await dbContext.Votes.FirstOrDefaultAsync(v =>
+                v.PromptId == promptId && v.SessionId == sessionId
+            );
+
+            string action;
+            if (existingVote == null)
+            {
+                // Create new vote
+                var newVote = new Vote
+                {
+                    Id = Guid.NewGuid(),
+                    PromptId = promptId,
+                    SessionId = sessionId,
+                    VoteType = voteType,
+                    CreatedAt = DateTime.UtcNow,
+                };
+
+                dbContext.Votes.Add(newVote);
+
+                // Increment counter
+                if (voteType == "upvote")
+                {
+                    prompt.Upvotes++;
+                }
+                else
+                {
+                    prompt.Downvotes++;
+                }
+
+                action = "created";
+                logger.LogInformation(
+                    "Created {VoteType} for prompt {PromptId} by session {SessionId}",
+                    voteType,
+                    promptId,
+                    sessionId
+                );
+            }
+            else if (existingVote.VoteType == voteType)
+            {
+                // Same vote type - remove vote (toggle off)
+                dbContext.Votes.Remove(existingVote);
+
+                // Decrement counter
+                if (voteType == "upvote")
+                {
+                    prompt.Upvotes--;
+                }
+                else
+                {
+                    prompt.Downvotes--;
+                }
+
+                action = "removed";
+                logger.LogInformation(
+                    "Removed {VoteType} for prompt {PromptId} by session {SessionId}",
+                    voteType,
+                    promptId,
+                    sessionId
+                );
+            }
+            else
+            {
+                // Opposite vote type - change vote
+                var oldVoteType = existingVote.VoteType;
+                existingVote.VoteType = voteType;
+
+                // Update counters
+                if (voteType == "upvote")
+                {
+                    prompt.Upvotes++;
+                    prompt.Downvotes--;
+                }
+                else
+                {
+                    prompt.Downvotes++;
+                    prompt.Upvotes--;
+                }
+
+                action = "changed";
+                logger.LogInformation(
+                    "Changed vote from {OldType} to {NewType} for prompt {PromptId} by session {SessionId}",
+                    oldVoteType,
+                    voteType,
+                    promptId,
+                    sessionId
+                );
+            }
+
+            await dbContext.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return (action, prompt.Upvotes, prompt.Downvotes);
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync();
+            logger.LogError(ex, "Error submitting vote for prompt {PromptId}", promptId);
+            throw;
+        }
+    }
+
+    public async Task<(string Action, decimal? AverageRating, int RatingCount)> SubmitRatingAsync(
+        Guid promptId,
+        Guid sessionId,
+        int ratingValue
+    )
+    {
+        // Use transaction for atomic operations
+        await using var transaction = await dbContext.Database.BeginTransactionAsync();
+
+        try
+        {
+            // Check if prompt exists
+            var prompt = await dbContext.Prompts.FirstOrDefaultAsync(p => p.Id == promptId);
+            if (prompt == null)
+            {
+                throw new InvalidOperationException($"Prompt {promptId} not found");
+            }
+
+            // Check for existing rating
+            var existingRating = await dbContext.Ratings.FirstOrDefaultAsync(r =>
+                r.PromptId == promptId && r.SessionId == sessionId
+            );
+
+            string action;
+            if (existingRating == null)
+            {
+                // Create new rating
+                var newRating = new Rating
+                {
+                    Id = Guid.NewGuid(),
+                    PromptId = promptId,
+                    SessionId = sessionId,
+                    RatingValue = ratingValue,
+                    CreatedAt = DateTime.UtcNow,
+                };
+
+                dbContext.Ratings.Add(newRating);
+                action = "created";
+                logger.LogInformation(
+                    "Created rating {Value} for prompt {PromptId} by session {SessionId}",
+                    ratingValue,
+                    promptId,
+                    sessionId
+                );
+            }
+            else
+            {
+                // Update existing rating
+                existingRating.RatingValue = ratingValue;
+                action = "updated";
+                logger.LogInformation(
+                    "Updated rating to {Value} for prompt {PromptId} by session {SessionId}",
+                    ratingValue,
+                    promptId,
+                    sessionId
+                );
+            }
+
+            await dbContext.SaveChangesAsync();
+
+            // Recalculate average rating
+            var ratings = await dbContext
+                .Ratings.Where(r => r.PromptId == promptId)
+                .Select(r => r.RatingValue)
+                .ToListAsync();
+
+            prompt.RatingCount = ratings.Count;
+            prompt.AverageRating = ratings.Any() ? (decimal)ratings.Average() : null;
+
+            await dbContext.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            logger.LogInformation(
+                "Recalculated average rating for prompt {PromptId}: {Average} ({Count} ratings)",
+                promptId,
+                prompt.AverageRating,
+                prompt.RatingCount
+            );
+
+            return (action, prompt.AverageRating, prompt.RatingCount);
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync();
+            logger.LogError(ex, "Error submitting rating for prompt {PromptId}", promptId);
+            throw;
+        }
+    }
+
+    public async Task<CommentResponse> CreateCommentAsync(
+        Guid promptId,
+        CreateCommentRequest request
+    )
+    {
+        // Check if prompt exists
+        var promptExists = await dbContext.Prompts.AnyAsync(p => p.Id == promptId);
+        if (!promptExists)
+        {
+            throw new InvalidOperationException($"Prompt {promptId} not found");
+        }
+
+        // Calculate depth
+        int depth = 0;
+        if (request.ParentCommentId.HasValue)
+        {
+            var parentComment = await dbContext.Comments.FirstOrDefaultAsync(c =>
+                c.Id == request.ParentCommentId.Value
+            );
+
+            if (parentComment == null)
+            {
+                throw new InvalidOperationException(
+                    $"Parent comment {request.ParentCommentId.Value} not found"
+                );
+            }
+
+            depth = parentComment.Depth + 1;
+
+            // Enforce max depth of 3
+            if (depth > 3)
+            {
+                throw new InvalidOperationException("Maximum comment depth (3) exceeded");
+            }
+        }
+
+        // Create comment
+        var comment = new Comment
+        {
+            Id = Guid.NewGuid(),
+            PromptId = promptId,
+            ParentCommentId = request.ParentCommentId,
+            AuthorName = request.AuthorName,
+            AuthorEmail = request.AuthorEmail,
+            CommentText = request.CommentText,
+            Depth = depth,
+            CreatedAt = DateTime.UtcNow,
+            Upvotes = 0,
+            Downvotes = 0,
+        };
+
+        dbContext.Comments.Add(comment);
+        await dbContext.SaveChangesAsync();
+
+        logger.LogInformation(
+            "Created comment {CommentId} on prompt {PromptId} at depth {Depth}",
+            comment.Id,
+            promptId,
+            depth
+        );
+
+        return new CommentResponse
+        {
+            Id = comment.Id,
+            PromptId = comment.PromptId,
+            ParentCommentId = comment.ParentCommentId,
+            AuthorName = comment.AuthorName,
+            AuthorEmail = comment.AuthorEmail,
+            CommentText = comment.CommentText,
+            Upvotes = comment.Upvotes,
+            Downvotes = comment.Downvotes,
+            UserVote = null,
+            Depth = comment.Depth,
+            IsDeleted = comment.IsDeleted,
+            DeletedAt = comment.DeletedAt,
+            CreatedAt = comment.CreatedAt,
+            Replies = new List<CommentResponse>(),
+        };
+    }
+
+    public async Task<List<CommentResponse>> GetCommentsAsync(
+        Guid promptId,
+        Guid? sessionId = null,
+        string sortBy = "popular",
+        string? currentUserId = null,
+        bool userIsAdmin = false
+    )
+    {
+        // Check if prompt is hidden and user is not authorized
+        var prompt = await dbContext.Prompts.AsNoTracking().FirstOrDefaultAsync(p => p.Id == promptId);
+        if (prompt != null && prompt.IsHidden && prompt.OwnerUserId != currentUserId && !userIsAdmin)
+        {
+            logger.LogWarning(
+                "Unauthorized access to comments for hidden prompt {PromptId} by user {UserId}",
+                promptId,
+                currentUserId ?? "anonymous"
+            );
+            return new List<CommentResponse>();
+        }
+
+        // Load all comments for the prompt
+        var allComments = await dbContext
+            .Comments.AsNoTracking()
+            .Where(c => c.PromptId == promptId)
+            .ToListAsync();
+
+        // Load user's votes if sessionId provided
+        Dictionary<Guid, string>? userVotes = null;
+        if (sessionId.HasValue)
+        {
+            userVotes = await dbContext
+                .CommentVotes.AsNoTracking()
+                .Where(v =>
+                    v.SessionId == sessionId.Value
+                    && allComments.Select(c => c.Id).Contains(v.CommentId)
+                )
+                .ToDictionaryAsync(v => v.CommentId, v => v.VoteType);
+        }
+
+        // Build hierarchical structure
+        var commentMap = allComments.ToDictionary(
+            c => c.Id,
+            c => new CommentResponse
+            {
+                Id = c.Id,
+                PromptId = c.PromptId,
+                ParentCommentId = c.ParentCommentId,
+                AuthorName = c.AuthorName,
+                AuthorEmail = c.AuthorEmail,
+                CommentText = c.CommentText,
+                Upvotes = c.Upvotes,
+                Downvotes = c.Downvotes,
+                UserVote = userVotes?.GetValueOrDefault(c.Id),
+                Depth = c.Depth,
+                IsDeleted = c.IsDeleted,
+                DeletedAt = c.DeletedAt,
+                CreatedAt = c.CreatedAt,
+                Replies = new List<CommentResponse>(),
+            }
+        );
+
+        // Build tree structure
+        var topLevelComments = new List<CommentResponse>();
+        foreach (var commentResponse in commentMap.Values)
+        {
+            if (commentResponse.ParentCommentId.HasValue)
+            {
+                // Add to parent's replies
+                if (commentMap.TryGetValue(commentResponse.ParentCommentId.Value, out var parent))
+                {
+                    parent.Replies.Add(commentResponse);
+                }
+            }
+            else
+            {
+                // Top-level comment
+                topLevelComments.Add(commentResponse);
+            }
+        }
+
+        // Sort top-level comments based on sortBy parameter
+        if (sortBy?.ToLower() == "newest")
+        {
+            topLevelComments = topLevelComments.OrderByDescending(c => c.CreatedAt).ToList();
+        }
+        else // default to "popular"
+        {
+            topLevelComments = topLevelComments
+                .OrderByDescending(c => (c.Upvotes - c.Downvotes)) // Net score
+                .ThenByDescending(c => c.CreatedAt) // Tie-breaker: newest first
+                .ToList();
+        }
+
+        // Sort replies within each comment thread (always by creation time for nested comments)
+        SortRepliesRecursively(topLevelComments);
+
+        logger.LogInformation(
+            "Retrieved {Count} comments for prompt {PromptId} ({TopLevel} top-level, sorted by {SortBy})",
+            allComments.Count,
+            promptId,
+            topLevelComments.Count,
+            sortBy
+        );
+
+        return topLevelComments;
+    }
+
+    private void SortRepliesRecursively(List<CommentResponse> comments)
+    {
+        foreach (var comment in comments)
+        {
+            if (comment.Replies.Count > 0)
+            {
+                // Sort replies chronologically (oldest first for threaded conversation flow)
+                comment.Replies = comment.Replies.OrderBy(r => r.CreatedAt).ToList();
+
+                // Recursively sort nested replies
+                SortRepliesRecursively(comment.Replies);
+            }
+        }
+    }
+
+    public async Task DeleteCommentAsync(Guid commentId)
+    {
+        var comment = await dbContext.Comments.FindAsync(commentId);
+
+        if (comment == null)
+        {
+            throw new InvalidOperationException($"Comment {commentId} not found");
+        }
+
+        // Soft delete: preserve thread structure
+        comment.IsDeleted = true;
+        comment.DeletedAt = DateTime.UtcNow;
+        // Keep CommentText for audit trail (don't replace with "[deleted]" here - done in UI)
+
+        await dbContext.SaveChangesAsync();
+
+        logger.LogInformation(
+            "Soft deleted comment {CommentId} (preserved {ReplyCount} replies)",
+            commentId,
+            comment.Replies?.Count ?? 0
+        );
+    }
+
+    public async Task<(
+        List<PromptListItemResponse> Prompts,
+        PaginationMetaResponse Meta
+    )> SearchPromptsAsync(
+        string? searchTerm,
+        string? type = null,
+        string[]? targetModels = null,
+        string[]? languages = null,
+        string[]? useCaseTags = null,
+        Guid? cursor = null,
+        int pageSize = 10,
+        string? currentUserId = null,
+        bool userIsAdmin = false
+    )
+    {
+        // Validate and clamp page size
+        pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
+
+        // Start with base query
+        var query = dbContext.Prompts.AsQueryable();
+
+        // Filter hidden content: exclude hidden prompts unless user is author or admin
+        query = query.Where(p => !p.IsHidden || p.OwnerUserId == currentUserId || userIsAdmin);
+
+        // Apply full-text search if provided
+        if (!string.IsNullOrWhiteSpace(searchTerm))
+        {
+            var searchLower = searchTerm.ToLower();
+
+            // Use case-insensitive LIKE search (works with both SQLite and PostgreSQL)
+            // Convert to lowercase for case-insensitive search across databases
+            query = query.Where(p =>
+                EF.Functions.Like(p.Title.ToLower(), $"%{searchLower}%")
+                || (
+                    p.Description != null
+                    && EF.Functions.Like(p.Description.ToLower(), $"%{searchLower}%")
+                )
+                || EF.Functions.Like(p.PromptText.ToLower(), $"%{searchLower}%")
+            );
+        }
+
+        // Apply Prompt Type filter if provided
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            query = query.Where(p => p.PromptType == type);
+        }
+
+        // Apply array filters (AND logic)
+        if (targetModels != null && targetModels.Length > 0)
+        {
+            // Filter prompts that contain ANY of the specified models (null-safe: only check if TargetModels is not null)
+            query = query.Where(p =>
+                p.TargetModels != null && targetModels.Any(model => p.TargetModels.Contains(model))
+            );
+        }
+
+        if (languages != null && languages.Length > 0)
+        {
+            // Filter prompts that contain ANY of the specified languages (null-safe: only check if Languages is not null)
+            query = query.Where(p =>
+                p.Languages != null && languages.Any(lang => p.Languages.Contains(lang))
+            );
+        }
+
+        if (useCaseTags != null && useCaseTags.Length > 0)
+        {
+            // Filter prompts that contain ANY of the specified tags
+            query = query.Where(p => useCaseTags.Any(tag => p.UseCaseTags.Contains(tag)));
+        }
+
+        // Apply cursor-based pagination (by CreatedAt DESC)
+        if (cursor.HasValue)
+        {
+            var cursorPrompt = await dbContext
+                .Prompts.AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == cursor.Value);
+
+            if (cursorPrompt != null)
+            {
+                query = query.Where(p =>
+                    p.CreatedAt < cursorPrompt.CreatedAt
+                    || (p.CreatedAt == cursorPrompt.CreatedAt && p.Id.CompareTo(cursor.Value) > 0)
+                );
+            }
+        }
+
+        // Sort by most recent
+        query = query.OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id);
+
+        // Fetch one extra item to determine if there are more pages
+        var prompts = await query
+            .AsNoTracking()
+            .Take(pageSize + 1)
+            .Select(p => new PromptListItemResponse
+            {
+                Id = p.Id,
+                Title = p.Title,
+                Description = p.Description,
+                PromptType = p.PromptType,
+                TargetModels = p.TargetModels ?? Array.Empty<string>(),
+                Languages = p.Languages ?? Array.Empty<string>(),
+                UseCaseTags = p.UseCaseTags,
+                Upvotes = p.Upvotes,
+                Downvotes = p.Downvotes,
+                ViewCount = p.ViewCount,
+                AverageRating = p.AverageRating,
+                RatingCount = p.RatingCount,
+                CommentCount = p.Comments.Count,
+                CopyCount = p.CopyCount,
+                CreatedAt = p.CreatedAt,
+                UpdatedAt = p.UpdatedAt,
+            })
+            .ToListAsync();
+
+        // Determine if there are more pages
+        var hasMore = prompts.Count > pageSize;
+        if (hasMore)
+        {
+            prompts = prompts.Take(pageSize).ToList();
+        }
+
+        // Create pagination metadata
+        var meta = new PaginationMetaResponse
+        {
+            Cursor = prompts.LastOrDefault()?.Id,
+            PageSize = pageSize,
+            HasMore = hasMore,
+            TotalCount = null,
+        };
+
+        logger.LogInformation(
+            "Search returned {Count} prompts with searchTerm={SearchTerm}, filters={Filters}",
+            prompts.Count,
+            searchTerm,
+            $"models:{targetModels?.Length ?? 0},langs:{languages?.Length ?? 0},tags:{useCaseTags?.Length ?? 0}"
+        );
+
+        return (prompts, meta);
+    }
+
+    public async Task<object> GetFilterOptionsAsync()
+    {
+        // Get all prompts and extract distinct values from arrays
+        var prompts = await dbContext
+            .Prompts.AsNoTracking()
+            .Select(p => new
+            {
+                p.TargetModels,
+                p.Languages,
+                p.UseCaseTags,
+            })
+            .ToListAsync();
+
+        // Flatten arrays and get distinct values (filter out nulls)
+        var distinctModels = prompts
+            .Where(p => p.TargetModels != null)
+            .SelectMany(p => p.TargetModels!)
+            .Distinct()
+            .OrderBy(m => m)
+            .ToList();
+
+        var distinctLanguages = prompts
+            .Where(p => p.Languages != null)
+            .SelectMany(p => p.Languages!)
+            .Distinct()
+            .OrderBy(l => l)
+            .ToList();
+
+        var distinctTags = prompts
+            .SelectMany(p => p.UseCaseTags)
+            .Distinct()
+            .OrderBy(t => t)
+            .ToList();
+
+        logger.LogInformation(
+            "Filter options: {Models} models, {Languages} languages, {Tags} tags",
+            distinctModels.Count,
+            distinctLanguages.Count,
+            distinctTags.Count
+        );
+
+        return new
+        {
+            targetModels = distinctModels,
+            languages = distinctLanguages,
+            useCaseTags = distinctTags,
+        };
+    }
+
+    public async Task<List<PromptVersion>> GetVersionHistoryAsync(Guid promptId)
+    {
+        var versions = await dbContext
+            .PromptVersions.AsNoTracking()
+            .Where(pv => pv.PromptId == promptId)
+            .OrderByDescending(pv => pv.VersionNumber)
+            .ToListAsync();
+
+        logger.LogInformation(
+            "Retrieved {Count} versions for prompt {PromptId}",
+            versions.Count,
+            promptId
+        );
+
+        return versions;
+    }
+
+    /// <summary>
+    /// Restores a prompt to a previous version by copying content from the specified version.
+    /// Creates a new version automatically (non-destructive restore).
+    /// </summary>
+    /// <param name="promptId">The unique identifier of the prompt to restore</param>
+    /// <param name="versionNumber">The version number to restore from</param>
+    /// <param name="sessionId">The session ID of the requesting user (must be author)</param>
+    /// <returns>RestoreVersionResponse with the new version number created</returns>
+    /// <exception cref="InvalidOperationException">Thrown when prompt or version not found</exception>
+    /// <exception cref="UnauthorizedAccessException">Thrown when user is not the prompt author</exception>
+    public async Task<PromptVault.Contracts.Versioning.Responses.RestoreVersionResponse> RestoreVersionAsync(
+        Guid promptId,
+        int versionNumber,
+        Guid sessionId
+    )
+    {
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            var prompt = await dbContext.Prompts.FirstOrDefaultAsync(p => p.Id == promptId);
+
+            if (prompt == null)
+            {
+                logger.LogWarning("Prompt not found for restore: {PromptId}", promptId);
+                throw new InvalidOperationException($"Prompt {promptId} not found");
+            }
+
+            // Authorization check: only the author can restore
+            if (prompt.AuthorSessionId != sessionId)
+            {
+                logger.LogWarning(
+                    "Unauthorized restore attempt for prompt {PromptId} by session {SessionId}",
+                    promptId,
+                    sessionId
+                );
+                throw new UnauthorizedAccessException(
+                    $"User is not authorized to restore this prompt"
+                );
+            }
+
+            // Get the version to restore (non-archived only)
+            var versionToRestore = await dbContext
+                .PromptVersions.AsNoTracking()
+                .FirstOrDefaultAsync(pv =>
+                    pv.PromptId == promptId
+                    && pv.VersionNumber == versionNumber
+                    && pv.ArchivedAt == null
+                );
+
+            if (versionToRestore == null)
+            {
+                logger.LogWarning(
+                    "Version {VersionNumber} not found or archived for prompt {PromptId}",
+                    versionNumber,
+                    promptId
+                );
+                throw new InvalidOperationException(
+                    $"Version {versionNumber} not found or has been archived"
+                );
+            }
+
+            // Update prompt with restored content (EF Core interceptor will auto-create new version)
+            prompt.Title = versionToRestore.Title;
+            prompt.Description = versionToRestore.Description;
+            prompt.PromptText = versionToRestore.PromptText;
+            prompt.TargetModels = versionToRestore.TargetModels;
+            prompt.Languages = versionToRestore.Languages;
+            prompt.PromptType = versionToRestore.PromptType;
+            prompt.UseCaseTags = versionToRestore.UseCaseTags;
+            prompt.UpdatedAt = DateTime.UtcNow;
+
+            // Save changes (interceptor creates new version automatically)
+            await dbContext.SaveChangesAsync();
+
+            // Query the new version number created by the interceptor
+            var newVersionNumber =
+                await dbContext
+                    .PromptVersions.Where(pv => pv.PromptId == promptId)
+                    .MaxAsync(pv => (int?)pv.VersionNumber) ?? 0;
+
+            stopwatch.Stop();
+
+            // Metrics (T119, T120)
+            metricsRegistry.IncrementVersionOperations("restored");
+            metricsRegistry.RecordVersionRestoreDuration(stopwatch.Elapsed.TotalSeconds);
+
+            // Structured logging
+            logger.LogInformation(
+                "Prompt restored: PromptId={PromptId} | FromVersion={FromVersion} | ToVersion={ToVersion} | SessionId={SessionId} | DurationMs={DurationMs}",
+                promptId,
+                versionNumber,
+                newVersionNumber,
+                sessionId,
+                stopwatch.ElapsedMilliseconds
+            );
+
+            return new PromptVault.Contracts.Versioning.Responses.RestoreVersionResponse
+            {
+                PromptId = promptId,
+                RestoredFromVersion = versionNumber,
+                NewVersionNumber = newVersionNumber,
+                Message =
+                    $"Prompt restored to version {versionNumber}. Current version is now {newVersionNumber}.",
+            };
+        }
+        catch (Exception ex)
+            when (ex is not InvalidOperationException && ex is not UnauthorizedAccessException)
+        {
+            stopwatch.Stop();
+            logger.LogError(
+                ex,
+                "Failed to restore prompt: PromptId={PromptId} | FromVersion={FromVersion} | SessionId={SessionId} | DurationMs={DurationMs}",
+                promptId,
+                versionNumber,
+                sessionId,
+                stopwatch.ElapsedMilliseconds
+            );
+            throw;
+        }
+    }
+
+    public async Task<bool> IncrementCopyCountAsync(Guid promptId)
+    {
+        var sw = Stopwatch.StartNew();
+
+        try
+        {
+            // Atomic SQL UPDATE to avoid race conditions
+            var rowsAffected = await dbContext
+                .Prompts.Where(p => p.Id == promptId)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(p => p.CopyCount, p => p.CopyCount + 1)
+                );
+
+            sw.Stop();
+            metricsRegistry.RecordCopyLatency(sw.Elapsed.TotalMilliseconds);
+
+            if (rowsAffected == 0)
+            {
+                logger.LogWarning(
+                    "Prompt {PromptId} not found for copy count increment",
+                    promptId
+                );
+                metricsRegistry.IncrementCopyOperations("not_found");
+                return false;
+            }
+
+            logger.LogInformation("Incremented copy count for prompt {PromptId}", promptId);
+            metricsRegistry.IncrementCopyOperations("success");
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            metricsRegistry.RecordCopyLatency(sw.Elapsed.TotalMilliseconds);
+            metricsRegistry.IncrementCopyOperations("failure");
+
+            logger.LogError(ex, "Failed to increment copy count for prompt {PromptId}", promptId);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Track a unique view for a prompt by session
+    /// Only increments view count if this session hasn't viewed this prompt before
+    /// </summary>
+    public async Task<bool> TrackViewAsync(Guid promptId, Guid sessionId)
+    {
+        // Check if this session already viewed this prompt
+        var existingView = await dbContext.PromptViews.FirstOrDefaultAsync(pv =>
+            pv.PromptId == promptId && pv.SessionId == sessionId
+        );
+
+        if (existingView != null)
+        {
+            logger.LogDebug(
+                "Session {SessionId} already viewed prompt {PromptId}",
+                sessionId,
+                promptId
+            );
+            return false; // Already viewed
+        }
+
+        // Verify prompt exists
+        var promptExists = await dbContext.Prompts.AnyAsync(p => p.Id == promptId);
+
+        if (!promptExists)
+        {
+            logger.LogWarning("Cannot track view: Prompt not found {PromptId}", promptId);
+            return false;
+        }
+
+        // Create new view record
+        var promptView = new PromptView
+        {
+            Id = Guid.NewGuid(),
+            PromptId = promptId,
+            SessionId = sessionId,
+            ViewedAt = DateTime.UtcNow,
+        };
+
+        dbContext.PromptViews.Add(promptView);
+
+        // Increment view count atomically
+        await dbContext
+            .Prompts.Where(p => p.Id == promptId)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(p => p.ViewCount, p => p.ViewCount + 1)
+            );
+
+        await dbContext.SaveChangesAsync();
+
+        logger.LogInformation(
+            "Tracked new view for prompt {PromptId} by session {SessionId}",
+            promptId,
+            sessionId
+        );
+        return true; // New view tracked
+    }
+
+    /// <summary>
+    /// Helper method to safely convert nullable array to non-nullable with empty array fallback
+    /// Ensures response DTOs always have non-null arrays as per API contract
+    /// </summary>
+    private static string[] EnsureNonNullArray(string[]? array) => array ?? Array.Empty<string>();
+
+    /// <summary>
+    /// Claim ownership of all anonymous prompts created by the current session
+    /// Implements batch processing (100 prompts per chunk) with retry logic
+    /// T039: Comprehensive error handling for edge cases (expired session, concurrent claims)
+    /// T042: Defensive logging for troubleshooting (session ID mismatch, ownership conflicts)
+    /// </summary>
+    public async Task<ClaimOwnershipResponse> ClaimOwnershipFromSessionAsync(
+        Guid sessionId,
+        string userId,
+        string userName
+    )
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var claimedCount = 0;
+        var failedCount = 0;
+        var errors = new List<string>();
+
+        try
+        {
+            // T039: Validate inputs (defensive programming)
+            if (sessionId == Guid.Empty)
+            {
+                logger.LogWarning(
+                    "Claim ownership attempted with empty session ID for user {UserId}",
+                    userId
+                );
+                throw new ArgumentException("Session ID cannot be empty", nameof(sessionId));
+            }
+
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                logger.LogWarning(
+                    "Claim ownership attempted with null/empty user ID for session {SessionId}",
+                    sessionId
+                );
+                throw new ArgumentException("User ID cannot be null or empty", nameof(userId));
+            }
+
+            // T039: Handle null userName gracefully
+            var safeUserName = string.IsNullOrWhiteSpace(userName) ? "Unknown User" : userName;
+
+            // T042: Defensive logging - operation start with full context
+            logger.LogInformation(
+                "Starting claim ownership operation for session {SessionId}, user {UserId}, userName '{UserName}'",
+                sessionId,
+                userId,
+                safeUserName
+            );
+
+            // Find all unclaimed prompts for this session
+            var promptsToClaimQuery = dbContext
+                .Prompts.Where(p => p.AuthorSessionId == sessionId && p.OwnerUserId == null)
+                .OrderBy(p => p.CreatedAt);
+
+            var totalCount = await promptsToClaimQuery.CountAsync();
+
+            if (totalCount == 0)
+            {
+                // T042: Defensive logging - zero claims scenario with possible reasons
+                logger.LogInformation(
+                    "No prompts to claim for session {SessionId} (user {UserId}). "
+                        + "Possible reasons: already claimed, session expired, or no anonymous prompts created.",
+                    sessionId,
+                    userId
+                );
+
+                metricsRegistry.IncrementPromptOwnershipClaimsCounter("success");
+                metricsRegistry.RecordPromptOwnershipClaimDuration(stopwatch.Elapsed.TotalSeconds);
+
+                return ClaimOwnershipResponse.NoPromptsToClaim();
+            }
+
+            // T042: Defensive logging - check for large batches
+            if (totalCount > 100)
+            {
+                logger.LogInformation(
+                    "Large batch detected: {Count} prompts to claim for session {SessionId}. "
+                        + "Will process in {Batches} batches of {BatchSize}.",
+                    totalCount,
+                    sessionId,
+                    (int)Math.Ceiling((double)totalCount / ClaimBatchSize),
+                    ClaimBatchSize
+                );
+            }
+
+            logger.LogInformation(
+                "Found {Count} prompts to claim for session {SessionId}",
+                totalCount,
+                sessionId
+            );
+
+            // Process in batches of 100
+            var retryPolicy = CreateRetryPolicy();
+
+            for (int offset = 0; offset < totalCount; offset += ClaimBatchSize)
+            {
+                try
+                {
+                    var batchNumber = (offset / ClaimBatchSize) + 1;
+                    var totalBatches = (int)Math.Ceiling((double)totalCount / ClaimBatchSize);
+
+                    logger.LogInformation(
+                        "Processing batch {BatchNumber}/{TotalBatches} for session {SessionId}",
+                        batchNumber,
+                        totalBatches,
+                        sessionId
+                    );
+
+                    // Execute batch claim with retry
+                    var batchClaimedCount = await retryPolicy.ExecuteAsync(
+                        async cancellationToken =>
+                            await ClaimBatchAsync(
+                                sessionId,
+                                userId,
+                                safeUserName,
+                                offset,
+                                ClaimBatchSize
+                            ),
+                        CancellationToken.None
+                    );
+
+                    claimedCount += batchClaimedCount;
+
+                    logger.LogInformation(
+                        "Batch {BatchNumber}/{TotalBatches} complete: {Count} prompts claimed",
+                        batchNumber,
+                        totalBatches,
+                        batchClaimedCount
+                    );
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(
+                        ex,
+                        "Failed to claim batch starting at offset {Offset} for session {SessionId}",
+                        offset,
+                        sessionId
+                    );
+
+                    failedCount += Math.Min(ClaimBatchSize, totalCount - offset);
+                    errors.Add($"Batch at offset {offset} failed: {ex.Message}");
+                }
+            }
+
+            // Record metrics
+            stopwatch.Stop();
+            var resultLabel =
+                failedCount == 0 ? "success" : (claimedCount > 0 ? "partial" : "failure");
+
+            metricsRegistry.IncrementPromptOwnershipClaimsCounter(resultLabel);
+            metricsRegistry.IncrementPromptsClaimedCounter(claimedCount);
+            metricsRegistry.RecordPromptOwnershipClaimDuration(stopwatch.Elapsed.TotalSeconds);
+
+            // Log audit event
+            logger.LogInformation(
+                "Claim ownership complete for session {SessionId}, user {UserId}: "
+                    + "{ClaimedCount} claimed, {FailedCount} failed, duration {Duration}ms",
+                sessionId,
+                userId,
+                claimedCount,
+                failedCount,
+                stopwatch.ElapsedMilliseconds
+            );
+
+            // Return appropriate response
+            if (failedCount == 0)
+            {
+                return ClaimOwnershipResponse.Success(claimedCount);
+            }
+            else
+            {
+                return ClaimOwnershipResponse.PartialSuccess(claimedCount, failedCount, errors);
+            }
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            logger.LogError(
+                ex,
+                "Critical error during claim ownership for session {SessionId}, user {UserId}",
+                sessionId,
+                userId
+            );
+
+            metricsRegistry.IncrementPromptOwnershipClaimsCounter("failure");
+            metricsRegistry.RecordPromptOwnershipClaimDuration(stopwatch.Elapsed.TotalSeconds);
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Claim a batch of prompts atomically within a transaction
+    /// T039: Handles concurrent claims gracefully with idempotency
+    /// T042: Defensive logging for ownership conflicts
+    /// </summary>
+    private async Task<int> ClaimBatchAsync(
+        Guid sessionId,
+        string userId,
+        string userName,
+        int offset,
+        int batchSize
+    )
+    {
+        using var transaction = await dbContext.Database.BeginTransactionAsync();
+
+        try
+        {
+            // Get batch of prompt IDs to claim
+            var promptIds = await dbContext
+                .Prompts.Where(p => p.AuthorSessionId == sessionId && p.OwnerUserId == null)
+                .OrderBy(p => p.CreatedAt)
+                .Skip(offset)
+                .Take(batchSize)
+                .Select(p => p.Id)
+                .ToListAsync();
+
+            if (promptIds.Count == 0)
+            {
+                // T042: Defensive logging - concurrent claim detected
+                logger.LogInformation(
+                    "Batch at offset {Offset} already claimed by concurrent request for session {SessionId}. "
+                        + "This is expected behavior (idempotent operation).",
+                    offset,
+                    sessionId
+                );
+                return 0; // Already claimed by concurrent request (idempotent)
+            }
+
+            // T042: Defensive logging - batch size mismatch check
+            if (
+                promptIds.Count < batchSize
+                && offset + promptIds.Count
+                    < await dbContext.Prompts.CountAsync(p => p.AuthorSessionId == sessionId)
+            )
+            {
+                logger.LogWarning(
+                    "Batch size mismatch: expected {Expected}, got {Actual} for session {SessionId} at offset {Offset}. "
+                        + "Possible concurrent claim operation in progress.",
+                    batchSize,
+                    promptIds.Count,
+                    sessionId,
+                    offset
+                );
+            }
+
+            // Update ownership in batch
+            var updatedCount = await dbContext
+                .Prompts.Where(p => promptIds.Contains(p.Id) && p.OwnerUserId == null)
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(p => p.OwnerUserId, userId)
+                        .SetProperty(p => p.OwnerName, userName)
+                        .SetProperty(p => p.UpdatedAt, DateTime.UtcNow)
+                );
+
+            // T042: Defensive logging - ownership conflict detection
+            if (updatedCount < promptIds.Count)
+            {
+                logger.LogWarning(
+                    "Ownership conflict detected: attempted to claim {Attempted} prompts but only {Updated} were updated. "
+                        + "Session {SessionId}, User {UserId}. {Conflict} prompts may have been claimed concurrently.",
+                    promptIds.Count,
+                    updatedCount,
+                    sessionId,
+                    userId,
+                    promptIds.Count - updatedCount
+                );
+            }
+
+            await transaction.CommitAsync();
+
+            return updatedCount;
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync();
+
+            // T042: Defensive logging - batch failure details
+            logger.LogError(
+                ex,
+                "Batch claim failed at offset {Offset} for session {SessionId}, user {UserId}. "
+                    + "Transaction rolled back. Retry will be attempted.",
+                offset,
+                sessionId,
+                userId
+            );
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Create retry policy with exponential backoff (1s, 2s, 4s)
+    /// </summary>
+    private ResiliencePipeline CreateRetryPolicy()
+    {
+        return new ResiliencePipelineBuilder()
+            .AddRetry(
+                new RetryStrategyOptions
+                {
+                    MaxRetryAttempts = 3,
+                    Delay = TimeSpan.FromSeconds(1),
+                    BackoffType = DelayBackoffType.Exponential,
+                    UseJitter = true,
+                    OnRetry = args =>
+                    {
+                        logger.LogWarning(
+                            "Retry attempt {AttemptNumber} after {Delay}ms delay due to: {Exception}",
+                            args.AttemptNumber,
+                            args.RetryDelay.TotalMilliseconds,
+                            args.Outcome.Exception?.Message ?? "Unknown error"
+                        );
+                        return ValueTask.CompletedTask;
+                    },
+                }
+            )
+            .Build();
+    }
+
+    /// <summary>
+    /// Cast a vote on a comment (create, toggle, or change)
+    /// </summary>
+    public async Task<VoteResponse> CastVoteAsync(Guid commentId, Guid sessionId, string voteType)
+    {
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            // Check if comment exists
+            var comment = await dbContext.Comments.FirstOrDefaultAsync(c => c.Id == commentId);
+
+            if (comment == null)
+            {
+                throw new KeyNotFoundException($"Comment {commentId} not found");
+            }
+
+            // Check for existing vote
+            var existingVote = await dbContext.CommentVotes.FirstOrDefaultAsync(v =>
+                v.CommentId == commentId && v.SessionId == sessionId
+            );
+
+            string action;
+
+            if (existingVote == null)
+            {
+                // Create new vote
+                var newVote = new CommentVote
+                {
+                    Id = Guid.NewGuid(),
+                    CommentId = commentId,
+                    SessionId = sessionId,
+                    VoteType = voteType,
+                    CreatedAt = DateTime.UtcNow,
+                };
+                dbContext.CommentVotes.Add(newVote);
+                action = "created";
+
+                logger.LogInformation(
+                    "Vote created: CommentId={CommentId}, SessionId={SessionId}, VoteType={VoteType}",
+                    commentId,
+                    sessionId,
+                    voteType
+                );
+            }
+            else if (existingVote.VoteType == voteType)
+            {
+                // Toggle off (remove vote)
+                dbContext.CommentVotes.Remove(existingVote);
+                action = "removed";
+
+                logger.LogInformation(
+                    "Vote removed: CommentId={CommentId}, SessionId={SessionId}, VoteType={VoteType}",
+                    commentId,
+                    sessionId,
+                    voteType
+                );
+            }
+            else
+            {
+                // Change vote type
+                existingVote.VoteType = voteType;
+                action = "changed";
+
+                logger.LogInformation(
+                    "Vote changed: CommentId={CommentId}, SessionId={SessionId}, NewVoteType={VoteType}",
+                    commentId,
+                    sessionId,
+                    voteType
+                );
+            }
+
+            await dbContext.SaveChangesAsync();
+
+            // Refresh comment to get updated counts from triggers
+            await dbContext.Entry(comment).ReloadAsync();
+
+            // Get user's current vote
+            var userVote = await GetUserVoteAsync(commentId, sessionId);
+
+            stopwatch.Stop();
+            metricsRegistry.RecordVoteLatency(stopwatch.ElapsedMilliseconds);
+            metricsRegistry.IncrementVoteOperations(action, "success");
+
+            return new VoteResponse
+            {
+                Upvotes = comment.Upvotes,
+                Downvotes = comment.Downvotes,
+                NetScore = comment.NetScore,
+                UserVote = userVote,
+            };
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            metricsRegistry.IncrementVoteOperations("error", "failure");
+
+            logger.LogError(
+                ex,
+                "Vote operation failed: CommentId={CommentId}, SessionId={SessionId}, VoteType={VoteType}",
+                commentId,
+                sessionId,
+                voteType
+            );
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Get the user's current vote on a comment
+    /// </summary>
+    public async Task<string?> GetUserVoteAsync(Guid commentId, Guid sessionId)
+    {
+        var vote = await dbContext
+            .CommentVotes.AsNoTracking()
+            .Where(v => v.CommentId == commentId && v.SessionId == sessionId)
+            .Select(v => v.VoteType)
+            .FirstOrDefaultAsync();
+
+        return vote;
+    }
+
+    /// <summary>
+    /// Retrieves paginated version history for a prompt, ordered by creation date (newest first).
+    /// Only returns non-archived versions.
+    /// </summary>
+    /// <param name="promptId">The unique identifier of the prompt</param>
+    /// <param name="cursor">Optional base64-encoded timestamp for cursor-based pagination</param>
+    /// <param name="limit">Number of versions to return (1-100, default 20)</param>
+    /// <returns>VersionHistoryResponse with versions, pagination metadata, and total count</returns>
+    /// <exception cref="InvalidOperationException">Thrown when prompt not found</exception>
+    public async Task<PromptVault.Contracts.Versioning.Responses.VersionHistoryResponse> GetVersionsAsync(
+        Guid promptId,
+        string? cursor = null,
+        int limit = 20
+    )
+    {
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            // Validate prompt exists
+            var promptExists = await dbContext.Prompts.AnyAsync(p => p.Id == promptId);
+            if (!promptExists)
+            {
+                throw new InvalidOperationException($"Prompt {promptId} not found");
+            }
+
+            // Clamp limit
+            limit = Math.Clamp(limit, 1, 100);
+
+            // Start query - only non-archived versions
+            var query = dbContext
+                .PromptVersions.AsNoTracking()
+                .Where(v => v.PromptId == promptId && v.ArchivedAt == null)
+                .OrderByDescending(v => v.CreatedAt);
+
+            // Apply cursor if provided (decode base64 timestamp)
+            if (!string.IsNullOrEmpty(cursor))
+            {
+                try
+                {
+                    var cursorBytes = Convert.FromBase64String(cursor);
+                    var cursorTimestamp = DateTime.FromBinary(BitConverter.ToInt64(cursorBytes, 0));
+                    query =
+                        (IOrderedQueryable<PromptVersion>)
+                            query.Where(v => v.CreatedAt < cursorTimestamp);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Invalid cursor format: {Cursor}", cursor);
+                    // Continue without cursor filter
+                }
+            }
+
+            // Fetch limit + 1 to determine if there are more results
+            var versions = await query.Take(limit + 1).ToListAsync();
+
+            // Calculate pagination metadata
+            var hasMore = versions.Count > limit;
+            if (hasMore)
+            {
+                versions = versions.Take(limit).ToList();
+            }
+
+            string? nextCursor = null;
+            if (hasMore && versions.Any())
+            {
+                var lastTimestamp = versions.Last().CreatedAt;
+                var cursorBytes = BitConverter.GetBytes(lastTimestamp.ToBinary());
+                nextCursor = Convert.ToBase64String(cursorBytes);
+            }
+
+            // Get total count (non-archived only)
+            var totalCount = await dbContext.PromptVersions.CountAsync(v =>
+                v.PromptId == promptId && v.ArchivedAt == null
+            );
+
+            // Map to DTOs
+            var versionDtos = versions
+                .Select(v => new PromptVault.Contracts.Versioning.Responses.PromptVersionResponse
+                {
+                    Id = v.Id,
+                    VersionNumber = v.VersionNumber,
+                    Title = v.Title,
+                    CreatedAt = v.CreatedAt,
+                    ChangedBySessionId = v.ChangedBySessionId,
+                    IsArchived = v.ArchivedAt.HasValue,
+                })
+                .ToList();
+
+            stopwatch.Stop();
+
+            // Metrics (T118, T121)
+            metricsRegistry.IncrementVersionOperations("viewed");
+            metricsRegistry.RecordVersionHistoryLoadDuration(stopwatch.Elapsed.TotalSeconds);
+
+            // Structured logging
+            logger.LogInformation(
+                "Version history loaded: PromptId={PromptId} | Limit={Limit} | Cursor={Cursor} | ResultCount={ResultCount} | DurationMs={DurationMs}",
+                promptId,
+                limit,
+                cursor ?? "none",
+                versionDtos.Count,
+                stopwatch.ElapsedMilliseconds
+            );
+
+            return new PromptVault.Contracts.Versioning.Responses.VersionHistoryResponse
+            {
+                Versions = versionDtos,
+                TotalCount = totalCount,
+                NextCursor = nextCursor,
+                HasMore = hasMore,
+                PageSize = limit,
+            };
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            logger.LogError(
+                ex,
+                "Failed to load version history: PromptId={PromptId} | DurationMs={DurationMs}",
+                promptId,
+                stopwatch.ElapsedMilliseconds
+            );
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Get a specific version by number
+    /// </summary>
+    public async Task<PromptVault.Contracts.Versioning.Responses.PromptVersionDetailResponse?> GetVersionByNumberAsync(
+        Guid promptId,
+        int versionNumber
+    )
+    {
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            var version = await dbContext
+                .PromptVersions.AsNoTracking()
+                .Where(v =>
+                    v.PromptId == promptId
+                    && v.VersionNumber == versionNumber
+                    && v.ArchivedAt == null
+                )
+                .FirstOrDefaultAsync();
+
+            stopwatch.Stop();
+
+            if (version == null)
+            {
+                logger.LogInformation(
+                    "Version not found: PromptId={PromptId} | VersionNumber={VersionNumber} | DurationMs={DurationMs}",
+                    promptId,
+                    versionNumber,
+                    stopwatch.ElapsedMilliseconds
+                );
+                return null;
+            }
+
+            // Map to detailed DTO with all fields
+            var dto = new PromptVault.Contracts.Versioning.Responses.PromptVersionDetailResponse
+            {
+                Id = version.Id,
+                VersionNumber = version.VersionNumber,
+                Title = version.Title,
+                Description = version.Description,
+                PromptText = version.PromptText,
+                TargetModels = version.TargetModels ?? Array.Empty<string>(),
+                Languages = version.Languages ?? Array.Empty<string>(),
+                PromptType = version.PromptType,
+                UseCaseTags = version.UseCaseTags ?? Array.Empty<string>(),
+                CreatedAt = version.CreatedAt,
+                ChangedBySessionId = version.ChangedBySessionId,
+                IsArchived = version.ArchivedAt.HasValue,
+            };
+
+            logger.LogInformation(
+                "Version retrieved: PromptId={PromptId} | VersionNumber={VersionNumber} | DurationMs={DurationMs}",
+                promptId,
+                versionNumber,
+                stopwatch.ElapsedMilliseconds
+            );
+
+            return dto;
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            logger.LogError(
+                ex,
+                "Failed to retrieve version: PromptId={PromptId} | VersionNumber={VersionNumber} | DurationMs={DurationMs}",
+                promptId,
+                versionNumber,
+                stopwatch.ElapsedMilliseconds
+            );
+            throw;
+        }
+    }
+}

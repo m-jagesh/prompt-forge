@@ -1,0 +1,154 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
+using PromptVault.Contracts.Comments.Requests;
+using PromptVault.Contracts.Comments.Responses;
+using PromptVault.Api.Middleware;
+using PromptVault.Core.Interfaces.Services;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Controller for comment operations
+/// </summary>
+[ApiController]
+[Route("api/v1/prompts/{promptId}/comments")]
+public class CommentsController : ControllerBase
+{
+    private readonly IPromptService _promptService;
+    private readonly IMemoryCache _cache;
+    private readonly ILogger<CommentsController> _logger;
+
+    public CommentsController(
+        IPromptService promptService,
+        IMemoryCache cache,
+        ILogger<CommentsController> logger
+    )
+    {
+        _promptService = promptService;
+        _cache = cache;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Get all comments for a prompt in threaded structure
+    /// </summary>
+    /// <param name="promptId">Prompt ID</param>
+    /// <param name="sessionId">Optional session ID to include user's vote status</param>
+    /// <param name="sortBy">Sort order: 'popular' (default) or 'newest'</param>
+    /// <returns>List of comments with nested replies</returns>
+    /// <response code="200">Returns the list of comments</response>
+    [HttpGet]
+    [ProducesResponseType(typeof(List<CommentResponse>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<List<CommentResponse>>> GetComments(
+        Guid promptId,
+        [FromQuery] Guid? sessionId = null,
+        [FromQuery] string sortBy = "popular"
+    )
+    {
+        _logger.LogInformation(
+            "Fetching comments for prompt: PromptId={PromptId}, SessionId={SessionId}, SortBy={SortBy}",
+            promptId,
+            sessionId,
+            sortBy
+        );
+
+        // Get current user ID and role for authorization
+        var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var userIsAdmin = User.IsInRole("Admin");
+
+        var comments = await _promptService.GetCommentsAsync(promptId, sessionId, sortBy, currentUserId, userIsAdmin);
+
+        _logger.LogInformation(
+            "Retrieved {Count} comments for PromptId={PromptId}",
+            comments.Count,
+            promptId
+        );
+
+        return Ok(comments);
+    }
+
+    /// <summary>
+    /// Create a comment on a prompt
+    /// </summary>
+    /// <param name="promptId">Prompt ID</param>
+    /// <param name="request">Comment creation data</param>
+    /// <returns>Created comment</returns>
+    /// <response code="201">Comment created successfully</response>
+    /// <response code="400">Invalid request data or max depth exceeded</response>
+    /// <response code="403">Admin/Moderator roles are not allowed to create content</response>
+    /// <response code="404">Prompt or parent comment not found</response>
+    [HttpPost]
+    [Authorize(Policy = "ContentCreationAllowed")]
+    [ProducesResponseType(typeof(CommentResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CommentResponse>> CreateComment(
+        Guid promptId,
+        [FromBody] CreateCommentRequest request
+    )
+    {
+        _logger.LogInformation(
+            "Creating comment for prompt: PromptId={PromptId}, AuthorName={AuthorName}, ParentId={ParentId}",
+            promptId,
+            request.AuthorName,
+            request.ParentCommentId
+        );
+
+        try
+        {
+            var comment = await _promptService.CreateCommentAsync(promptId, request);
+
+            _logger.LogInformation(
+                "Comment created successfully: CommentId={CommentId}, PromptId={PromptId}",
+                comment.Id,
+                promptId
+            );
+
+            // Invalidate cache for this prompt's comments
+            ResponseCachingMiddleware.InvalidatePromptCache(_cache, promptId);
+            _logger.LogDebug("Cache invalidated for PromptId={PromptId}", promptId);
+
+            return CreatedAtAction(nameof(GetComments), new { promptId = promptId }, comment);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("not found"))
+        {
+            _logger.LogWarning(
+                "Create comment failed: {ErrorMessage}, PromptId={PromptId}",
+                ex.Message,
+                promptId
+            );
+
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/not-found",
+                    Title = "Resource Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("depth"))
+        {
+            _logger.LogWarning(
+                "Create comment failed: Max depth exceeded, PromptId={PromptId}, ParentId={ParentId}",
+                promptId,
+                request.ParentCommentId
+            );
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/max-depth-exceeded",
+                    Title = "Maximum Depth Exceeded",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = ex.Message,
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+    }
+}

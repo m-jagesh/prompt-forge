@@ -1,0 +1,273 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* PERF-014: Font Optimization Configuration
+ * Currently using optimized system font stack (no custom fonts)
+ * When adding custom fonts, use this pattern:
+ *
+ * @font-face {
+ *   font-family: 'CustomFont';
+ *   src: url('/fonts/custom.woff2') format('woff2');
+ *   font-display: swap; // Prevents FOIT (Flash of Invisible Text)
+ *   font-weight: 400;
+ *   font-style: normal;
+ * }
+ */
+
+/* Definition of the design system. All colors, gradients, fonts, etc should be defined here. 
+All colors MUST be HSL.
+*/
+
+@layer base {
+  :root {
+    --background: 220 20% 97%;
+    --foreground: 220 15% 15%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 220 15% 15%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 15% 15%;
+
+    --primary: 265 85% 58%;
+    --primary-foreground: 0 0% 100%;
+    --primary-hover: 265 85% 50%;
+
+    --secondary: 217 92% 55%;
+    --secondary-foreground: 0 0% 100%;
+    --secondary-hover: 217 92% 47%;
+
+    --muted: 220 15% 94%;
+    --muted-foreground: 220 10% 45%;
+
+    --accent: 280 75% 62%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 15% 88%;
+    --input: 220 15% 88%;
+    --ring: 265 85% 58%;
+
+    --radius: 0.75rem;
+
+    --code-bg: 220 15% 20%;
+    --code-text: 50 100% 85%;
+
+    --gradient-primary: linear-gradient(135deg, hsl(265 85% 58%), hsl(280 75% 62%));
+    --gradient-secondary: linear-gradient(135deg, hsl(217 92% 55%), hsl(200 92% 58%));
+
+    --shadow-card: 0 2px 8px -2px hsl(220 15% 15% / 0.1);
+    --shadow-hover: 0 8px 24px -4px hsl(265 85% 58% / 0.2);
+  }
+
+  .dark {
+    --background: 220 20% 10%;
+    --foreground: 220 15% 92%;
+
+    --card: 220 18% 14%;
+    --card-foreground: 220 15% 92%;
+
+    --popover: 220 18% 14%;
+    --popover-foreground: 220 15% 92%;
+
+    --primary: 265 85% 58%;
+    --primary-foreground: 0 0% 100%;
+    --primary-hover: 265 85% 65%;
+
+    --secondary: 217 92% 55%;
+    --secondary-foreground: 0 0% 100%;
+    --secondary-hover: 217 92% 62%;
+
+    --muted: 220 15% 18%;
+    --muted-foreground: 220 10% 60%;
+
+    --accent: 280 75% 62%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 62% 45%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 15% 22%;
+    --input: 220 15% 22%;
+    --ring: 265 85% 58%;
+
+    --code-bg: 220 20% 8%;
+    --code-text: 50 100% 85%;
+
+    --shadow-card: 0 4px 16px -2px hsl(0 0% 0% / 0.4);
+    --shadow-hover: 0 12px 32px -4px hsl(265 85% 58% / 0.3);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Markdown content styling for dark code backgrounds */
+@layer components {
+  /* Ensure markdown content on dark backgrounds has proper visibility */
+  .markdown-content.prose-invert {
+    /* Fallback to light gray if CSS variable undefined */
+    color: hsl(220 15% 85%);
+    color: hsl(var(--code-text));
+  }
+
+  .markdown-content.prose-invert h1,
+  .markdown-content.prose-invert h2,
+  .markdown-content.prose-invert h3,
+  .markdown-content.prose-invert h4,
+  .markdown-content.prose-invert h5,
+  .markdown-content.prose-invert h6 {
+    color: hsl(220 15% 85%);
+    color: hsl(var(--code-text));
+  }
+
+  .markdown-content.prose-invert p,
+  .markdown-content.prose-invert li,
+  .markdown-content.prose-invert td,
+  .markdown-content.prose-invert th {
+    color: hsl(220 15% 85%);
+    color: hsl(var(--code-text));
+  }
+
+  .markdown-content.prose-invert strong {
+    color: hsl(220 15% 85%);
+    color: hsl(var(--code-text));
+    font-weight: 700;
+  }
+
+  .markdown-content.prose-invert a {
+    color: hsl(217 92% 75%);
+    text-decoration: underline;
+  }
+
+  .markdown-content.prose-invert a:hover {
+    color: hsl(217 92% 85%);
+  }
+
+  .markdown-content.prose-invert code {
+    color: hsl(220 15% 85%);
+    color: hsl(var(--code-text));
+    background-color: hsl(220 15% 15%);
+  }
+
+  .markdown-content.prose-invert blockquote {
+    color: hsl(220 15% 85%);
+    color: hsl(var(--code-text));
+    border-left-color: hsl(220 15% 40%);
+  }
+
+  .markdown-content.prose-invert hr {
+    border-color: hsl(220 15% 30%);
+  }
+
+  .markdown-content.prose-invert table {
+    color: hsl(220 15% 85%);
+    color: hsl(var(--code-text));
+  }
+
+  .markdown-content.prose-invert thead {
+    border-bottom-color: hsl(220 15% 30%);
+  }
+
+  .markdown-content.prose-invert tbody tr {
+    border-bottom-color: hsl(220 15% 25%);
+  }
+}
+
+/* Print styles for PromptViewer */
+@media print {
+  @page {
+    margin: 1.5cm;
+    size: A4;
+  }
+
+  body {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* Hide navigation and non-essential elements */
+  nav,
+  header,
+  footer,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  /* Prevent page breaks in code blocks */
+  pre,
+  code {
+    page-break-inside: avoid;
+  }
+
+  /* Ensure good contrast for printed text */
+  .text-muted-foreground {
+    color: #6b7280 !important;
+  }
+
+  /* Print-specific text colors */
+  .print\:text-black {
+    color: #000000 !important;
+  }
+
+  .print\:text-gray-500 {
+    color: #6b7280 !important;
+  }
+
+  .print\:text-gray-600 {
+    color: #4b5563 !important;
+  }
+
+  /* Print-specific sizing */
+  .print\:text-xs {
+    font-size: 0.75rem !important;
+    line-height: 1rem !important;
+  }
+
+  .print\:text-sm {
+    font-size: 0.875rem !important;
+    line-height: 1.25rem !important;
+  }
+
+  .print\:text-2xl {
+    font-size: 1.5rem !important;
+    line-height: 2rem !important;
+  }
+
+  /* Print-specific spacing */
+  .print\:mb-6 {
+    margin-bottom: 1.5rem !important;
+  }
+
+  .print\:p-4 {
+    padding: 1rem !important;
+  }
+
+  .print\:pr-2 {
+    padding-right: 0.5rem !important;
+  }
+
+  .print\:w-8 {
+    width: 2rem !important;
+  }
+
+  /* Print-specific display */
+  .print\:block {
+    display: block !important;
+  }
+
+  /* Print-specific border colors */
+  .print\:border-gray-300 {
+    border-color: #d1d5db !important;
+  }
+}

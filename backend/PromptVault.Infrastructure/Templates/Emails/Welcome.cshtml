@@ -1,0 +1,39 @@
+@model PromptVault.Application.DTOs.WelcomeEmailModel
+
+<h2>Welcome to PromptVault, @Model.UserName! 🎉</h2>
+
+<p>
+    We're thrilled to have you join our community of AI enthusiasts and prompt creators. 
+    PromptVault is your go-to platform for discovering, sharing, and managing AI prompts.
+</p>
+
+<p>
+    <strong>Here's what you can do:</strong>
+</p>
+
+<ul style="color: #4b5563; line-height: 1.8; margin-left: 20px;">
+    <li><strong>Browse Prompts:</strong> Explore our collection of community-created prompts</li>
+    <li><strong>Share Your Prompts:</strong> Contribute your own prompts and help others</li>
+    <li><strong>Rate & Comment:</strong> Engage with the community by rating and commenting on prompts</li>
+    <li><strong>Bookmark Favorites:</strong> Save prompts you love for quick access later</li>
+</ul>
+
+<div class="text-center">
+    <a href="@Model.ExploreUrl" class="button">Start Exploring Prompts</a>
+</div>
+
+<p class="text-muted">
+    Pro tip: Use the search filters to find prompts for your specific AI model or use case!
+</p>
+
+<hr class="divider" />
+
+<p>
+    Need help getting started? Check out our <a href="@Model.HelpUrl" style="color: #6366f1;">Quick Start Guide</a> 
+    or reach out to our community in the discussions.
+</p>
+
+<p>
+    Happy prompting! 🚀<br>
+    <em>The PromptVault Team</em>
+</p>

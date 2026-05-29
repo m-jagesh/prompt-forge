@@ -1,0 +1,104 @@
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Infrastructure.Persistence;
+using PromptVault.Domain.Aggregates.Votes;
+using PromptVault.Domain.ValueObjects;
+
+namespace PromptVault.Infrastructure.Persistence.Repositories;
+
+/// <summary>
+/// Repository implementation for Vote aggregate
+/// </summary>
+public class VoteRepository : IVoteRepository
+{
+    private readonly PromptVaultDbContext _context;
+
+    public VoteRepository(PromptVaultDbContext context)
+    {
+        _context = context ?? throw new ArgumentNullException(nameof(context));
+    }
+
+    public async Task<Vote?> GetByIdAsync(VoteId id, CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Vote>()
+            .FirstOrDefaultAsync(v => v.Id == id, cancellationToken);
+    }
+
+    public async Task<Vote?> GetByPromptAndSessionAsync(
+        PromptId promptId,
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Vote>()
+            .FirstOrDefaultAsync(
+                v => v.PromptId == promptId && v.SessionId == sessionId,
+                cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<Vote>> GetByPromptIdAsync(
+        PromptId promptId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Vote>()
+            .AsNoTracking()
+            .Where(v => v.PromptId == promptId)
+            .OrderByDescending(v => v.CreatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<Vote>> GetBySessionIdAsync(
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Vote>()
+            .AsNoTracking()
+            .Where(v => v.SessionId == sessionId)
+            .OrderByDescending(v => v.CreatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<(int Upvotes, int Downvotes)> GetVoteCountsAsync(
+        PromptId promptId,
+        CancellationToken cancellationToken = default)
+    {
+        var votes = await _context.Set<Vote>()
+            .AsNoTracking()
+            .Where(v => v.PromptId == promptId)
+            .ToListAsync(cancellationToken);
+
+        var upvotes = votes.Count(v => v.Type.IsUpvote);
+        var downvotes = votes.Count(v => v.Type.IsDownvote);
+
+        return (upvotes, downvotes);
+    }
+
+    public async Task<bool> HasSessionVotedOnPromptAsync(
+        PromptId promptId,
+        SessionId sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Set<Vote>()
+            .AnyAsync(
+                v => v.PromptId == promptId && v.SessionId == sessionId,
+                cancellationToken);
+    }
+
+    public async Task AddAsync(Vote vote, CancellationToken cancellationToken = default)
+    {
+        await _context.Set<Vote>().AddAsync(vote, cancellationToken);
+    }
+
+    public void Update(Vote vote)
+    {
+        _context.Set<Vote>().Update(vote);
+    }
+
+    public void Delete(Vote vote)
+    {
+        _context.Set<Vote>().Remove(vote);
+    }
+
+    public async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        return await _context.SaveChangesAsync(cancellationToken);
+    }
+}

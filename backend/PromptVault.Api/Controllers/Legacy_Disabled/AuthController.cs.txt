@@ -1,0 +1,697 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using PromptVault.Contracts.Auth.Requests;
+using PromptVault.Contracts.Auth.Responses;
+using PromptVault.Api.Infrastructure.AuditLogger;
+using PromptVault.Api.Infrastructure.Metrics;
+using PromptVault.Api.Services;
+using PromptVault.Core.Interfaces.Services;
+using PromptVault.Data.Entities;
+
+namespace PromptVault.Api.Controllers;
+
+[ApiController]
+[Route("api/v1/auth")]
+public class AuthController : ControllerBase
+{
+    private readonly UserManager<ApplicationUser> _userManager;
+    private readonly SignInManager<ApplicationUser> _signInManager;
+    private readonly IEmailVerificationService _emailVerificationService;
+    private readonly IPasswordResetService _passwordResetService;
+    private readonly ITokenService _tokenService;
+    private readonly IRefreshTokenService _refreshTokenService;
+    private readonly IAuditLogger _auditLogger;
+    private readonly IMetricsRegistry _metricsRegistry;
+    private readonly ILogger<AuthController> _logger;
+
+    public AuthController(
+        UserManager<ApplicationUser> userManager,
+        SignInManager<ApplicationUser> signInManager,
+        IEmailVerificationService emailVerificationService,
+        IPasswordResetService passwordResetService,
+        ITokenService tokenService,
+        IRefreshTokenService refreshTokenService,
+        IAuditLogger auditLogger,
+        IMetricsRegistry metricsRegistry,
+        ILogger<AuthController> logger
+    )
+    {
+        _userManager = userManager;
+        _signInManager = signInManager;
+        _emailVerificationService = emailVerificationService;
+        _passwordResetService = passwordResetService;
+        _tokenService = tokenService;
+        _refreshTokenService = refreshTokenService;
+        _auditLogger = auditLogger;
+        _metricsRegistry = metricsRegistry;
+        _logger = logger;
+    }
+
+    [HttpGet("me")]
+    [Authorize]
+    public async Task<IActionResult> Me()
+    {
+        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (userId == null)
+            return Unauthorized();
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user == null)
+            return Unauthorized();
+        return Ok(
+            new
+            {
+                id = user.Id,
+                displayName = user.DisplayName,
+                email = user.Email,
+                emailVerified = user.EmailVerifiedAt != null,
+            }
+        );
+    }
+
+    /// <summary>
+    /// Register a new user account (FR-001, FR-002)
+    /// </summary>
+    [HttpPost("register")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Register(
+        [FromBody] RegisterRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        var startTime = DateTime.UtcNow;
+
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        // Additional password policy validation beyond data annotations
+        var passwordValidation = PasswordPolicy.Validate(request.Password);
+        if (!passwordValidation.ok)
+        {
+            return BadRequest(new { errors = new[] { passwordValidation.error } });
+        }
+
+        // Check if email already exists (prevent enumeration with timing-safe response)
+        var existingUser = await _userManager.FindByEmailAsync(request.Email);
+        if (existingUser != null)
+        {
+            _logger.LogWarning(
+                "Registration attempted with existing email: {Email}",
+                request.Email
+            );
+
+            // Return generic error without revealing email exists (security)
+            return Conflict(
+                new
+                {
+                    error = "REGISTRATION_FAILED",
+                    message = "Unable to complete registration. Please verify your information or use a different email.",
+                }
+            );
+        }
+
+        // Create user
+        var user = new ApplicationUser
+        {
+            UserName = request.Email, // Use email as username
+            Email = request.Email,
+            DisplayName = request.DisplayName ?? request.Email.Split('@')[0], // Default to email prefix
+        };
+
+        var result = await _userManager.CreateAsync(user, request.Password);
+
+        if (!result.Succeeded)
+        {
+            var errors = result.Errors.Select(e => e.Description).ToList();
+            _logger.LogWarning(
+                "User registration failed for {Email}: {Errors}",
+                request.Email,
+                string.Join(", ", errors)
+            );
+
+            return BadRequest(new { errors });
+        }
+
+        // Assign default User role
+        await _userManager.AddToRoleAsync(user, Authorization.Roles.User);
+
+        // Auto-confirm email (skip verification)
+        user.EmailConfirmed = true;
+        user.EmailVerifiedAt = DateTime.UtcNow;
+        await _userManager.UpdateAsync(user);
+
+        // OPTIONAL: Still send verification email but don't require it
+        // var emailSent = await _emailVerificationService.SendVerificationEmailAsync(user, cancellationToken);
+        var emailSent = false; // Verification emails disabled
+
+        if (!emailSent)
+        {
+            _logger.LogInformation(
+                "Email verification skipped for newly registered user {UserId}",
+                user.Id
+            );
+        }
+
+        // Audit log
+        await _auditLogger.LogAsync(
+            "UserRegistered",
+            user.Id,
+            sessionId: null,
+            promptId: null,
+            metadata: new
+            {
+                email = user.Email,
+                displayName = user.DisplayName,
+                emailSent,
+            },
+            ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            ct: cancellationToken
+        );
+
+        _logger.LogInformation(
+            "User {UserId} ({Email}) registered successfully",
+            user.Id,
+            user.Email
+        );
+
+        // Metric: Record registration latency
+        var latency = (DateTime.UtcNow - startTime).TotalSeconds;
+        _metricsRegistry.RecordRegistrationLatency(latency);
+
+        return Ok(
+            new RegisterResponse
+            {
+                UserId = user.Id,
+                Email = user.Email,
+                VerificationEmailSent = emailSent,
+                Message = "Registration successful. You can now log in.",
+            }
+        );
+    }
+
+    /// <summary>
+    /// Verify email address with token (FR-002)
+    /// </summary>
+    [HttpPost("verify-email")]
+    [AllowAnonymous]
+    public async Task<IActionResult> VerifyEmail(
+        [FromBody] VerifyEmailRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var (success, errorCode, errorMessage) = await _emailVerificationService.VerifyEmailAsync(
+            request.UserId,
+            request.Token,
+            cancellationToken
+        );
+
+        if (!success && errorCode == "VERIFICATION_EXPIRED")
+        {
+            // Return 410 Gone for expired links (FR-014)
+            return StatusCode(410, new { error = errorCode, message = errorMessage });
+        }
+
+        if (!success)
+        {
+            return BadRequest(new { error = errorCode, message = errorMessage });
+        }
+
+        return Ok(new { message = errorMessage ?? "Email verified successfully", verified = true });
+    }
+
+    /// <summary>
+    /// Resend verification email with rate limiting (FR-014)
+    /// </summary>
+    [HttpPost("resend-verification")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ResendVerification(
+        [FromBody] ResendVerificationRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var (success, errorCode, errorMessage, retryAfter) =
+            await _emailVerificationService.ResendVerificationEmailAsync(
+                request.Email,
+                cancellationToken
+            );
+
+        if (!success && errorCode == "RATE_LIMIT_EXCEEDED")
+        {
+            // Return 429 Too Many Requests with Retry-After header
+            Response.Headers["Retry-After"] = (
+                (int)(retryAfter!.Value - DateTime.UtcNow).TotalSeconds
+            ).ToString();
+
+            return StatusCode(
+                429,
+                new
+                {
+                    error = errorCode,
+                    message = errorMessage,
+                    retryAfter = retryAfter.Value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                }
+            );
+        }
+
+        if (!success)
+        {
+            return BadRequest(new { error = errorCode, message = errorMessage });
+        }
+
+        // Return 202 Accepted (standard for async email operations)
+        return Accepted(new { message = errorMessage });
+    }
+
+    /// <summary>
+    /// Login with email and password (FR-003, FR-006)
+    /// </summary>
+    [HttpPost("login")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Login(
+        [FromBody] LoginRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var user = await _userManager.FindByEmailAsync(request.Email);
+
+        if (user == null)
+        {
+            // Don't reveal that user doesn't exist (security)
+            await _auditLogger.LogAsync(
+                "LoginFailed",
+                userId: null,
+                sessionId: null,
+                promptId: null,
+                metadata: new { email = request.Email, reason = "user_not_found" },
+                ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                ct: cancellationToken
+            );
+
+            return Unauthorized(
+                new { error = "INVALID_CREDENTIALS", message = "Invalid email or password" }
+            );
+        }
+
+        // Email verification check removed - auto-confirmed on registration
+        // Users can login immediately after registration
+
+        // Attempt sign in with lockout (FR-006)
+        var result = await _signInManager.CheckPasswordSignInAsync(
+            user,
+            request.Password,
+            lockoutOnFailure: true
+        );
+
+        if (result.IsLockedOut)
+        {
+            await _auditLogger.LogAsync(
+                "LoginFailed",
+                user.Id,
+                sessionId: null,
+                promptId: null,
+                metadata: new { email = user.Email, reason = "account_locked_out" },
+                ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                ct: cancellationToken
+            );
+
+            _logger.LogWarning("User {UserId} ({Email}) account locked out", user.Id, user.Email);
+
+            return StatusCode(
+                423,
+                new
+                {
+                    error = "ACCOUNT_LOCKED",
+                    message = "Account is locked due to multiple failed login attempts. Please try again later.",
+                }
+            );
+        }
+
+        if (!result.Succeeded)
+        {
+            await _auditLogger.LogAsync(
+                "LoginFailed",
+                user.Id,
+                sessionId: null,
+                promptId: null,
+                metadata: new { email = user.Email, reason = "invalid_password" },
+                ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                ct: cancellationToken
+            );
+
+            return Unauthorized(
+                new { error = "INVALID_CREDENTIALS", message = "Invalid email or password" }
+            );
+        }
+
+        // Generate tokens
+        var roles = await _userManager.GetRolesAsync(user);
+        var accessToken = _tokenService.GenerateAccessToken(user, roles.ToList());
+        var refreshToken = _tokenService.GenerateRefreshToken();
+
+        // Persist refresh token
+        var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        await _refreshTokenService.PersistAsync(
+            user.Id,
+            refreshToken,
+            ipAddress,
+            cancellationToken
+        );
+
+        // Track adoption time (first login after registration)
+        if (user.LastLoginAt == null && user.EmailVerifiedAt.HasValue)
+        {
+            var adoptionTime = (DateTime.UtcNow - user.EmailVerifiedAt.Value).TotalSeconds;
+            _metricsRegistry.RecordAdoptionTime(adoptionTime);
+        }
+
+        // Update last login timestamp
+        user.LastLoginAt = DateTime.UtcNow;
+        await _userManager.UpdateAsync(user);
+
+        // Set refresh token in HttpOnly cookie
+        SetRefreshTokenCookie(refreshToken);
+
+        // Audit log successful login
+        await _auditLogger.LogAsync(
+            "LoginSuccess",
+            user.Id,
+            sessionId: null,
+            promptId: null,
+            metadata: new { email = user.Email },
+            ipAddress: ipAddress,
+            ct: cancellationToken
+        );
+
+        _logger.LogInformation(
+            "User {UserId} ({Email}) logged in successfully",
+            user.Id,
+            user.Email
+        );
+
+        return Ok(
+            new LoginResponse
+            {
+                AccessToken = accessToken.Token,
+                ExpiresAt = accessToken.ExpiresAt,
+                TokenType = "Bearer",
+                User = new UserInfo
+                {
+                    Id = user.Id,
+                    Email = user.Email!,
+                    DisplayName = user.DisplayName ?? user.Email!.Split('@')[0],
+                    EmailVerified = user.EmailConfirmed,
+                    Roles = roles.ToArray(),
+                },
+            }
+        );
+    }
+
+    /// <summary>
+    /// Refresh access token using refresh token from cookie (FR-004)
+    /// </summary>
+    [HttpPost("refresh")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Refresh(CancellationToken cancellationToken)
+    {
+        // Read refresh token from cookie
+        if (
+            !Request.Cookies.TryGetValue("refreshToken", out var refreshToken)
+            || string.IsNullOrEmpty(refreshToken)
+        )
+        {
+            return Unauthorized(
+                new { error = "REFRESH_TOKEN_MISSING", message = "Refresh token not found" }
+            );
+        }
+
+        // Extract user ID from expired/valid access token in Authorization header (if present)
+        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        if (string.IsNullOrEmpty(userId))
+        {
+            // Try to decode token without validation to get user ID
+            // (This is a fallback - normally client should send access token even if expired)
+            return Unauthorized(
+                new
+                {
+                    error = "USER_ID_MISSING",
+                    message = "Cannot identify user for token refresh",
+                }
+            );
+        }
+
+        // Validate refresh token
+        var (isValid, token, errorCode) = await _refreshTokenService.ValidateAsync(
+            userId,
+            refreshToken,
+            cancellationToken
+        );
+
+        if (!isValid || token == null)
+        {
+            _logger.LogWarning(
+                "Refresh token validation failed for user {UserId}: {ErrorCode}",
+                userId,
+                errorCode
+            );
+
+            return Unauthorized(
+                new
+                {
+                    error = errorCode,
+                    message = errorCode switch
+                    {
+                        "TOKEN_NOT_FOUND" => "Invalid refresh token",
+                        "TOKEN_REVOKED" => "Refresh token has been revoked",
+                        "TOKEN_REPLACED" =>
+                            "Refresh token has already been used. Please login again.",
+                        "TOKEN_EXPIRED" => "Refresh token has expired. Please login again.",
+                        _ => "Refresh token validation failed",
+                    },
+                }
+            );
+        }
+
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user == null)
+        {
+            return Unauthorized(new { error = "USER_NOT_FOUND", message = "User not found" });
+        }
+
+        // Generate new tokens
+        var roles = await _userManager.GetRolesAsync(user);
+        var newAccessToken = _tokenService.GenerateAccessToken(user, roles.ToList());
+        var newRefreshToken = _tokenService.GenerateRefreshToken();
+
+        // Rotate refresh token (mark old as replaced, create new)
+        var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        await _refreshTokenService.RotateAsync(
+            token,
+            newRefreshToken,
+            ipAddress,
+            cancellationToken
+        );
+
+        // Set new refresh token in cookie
+        SetRefreshTokenCookie(newRefreshToken);
+
+        // Audit log
+        await _auditLogger.LogAsync(
+            "TokenRefreshed",
+            user.Id,
+            sessionId: null,
+            promptId: null,
+            metadata: new { email = user.Email },
+            ipAddress: ipAddress,
+            ct: cancellationToken
+        );
+
+        _logger.LogInformation("Tokens refreshed for user {UserId}", user.Id);
+
+        return Ok(
+            new LoginResponse
+            {
+                AccessToken = newAccessToken.Token,
+                ExpiresAt = newAccessToken.ExpiresAt,
+                TokenType = "Bearer",
+                User = new UserInfo
+                {
+                    Id = user.Id,
+                    Email = user.Email!,
+                    DisplayName = user.DisplayName ?? user.Email!.Split('@')[0],
+                    EmailVerified = user.EmailConfirmed,
+                    Roles = roles.ToArray(),
+                },
+            }
+        );
+    }
+
+    /// <summary>
+    /// Logout and revoke refresh token (FR-005)
+    /// </summary>
+    [HttpPost("logout")]
+    [Authorize]
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
+    {
+        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        if (string.IsNullOrEmpty(userId))
+        {
+            return Unauthorized();
+        }
+
+        // Read and revoke refresh token from cookie
+        if (
+            Request.Cookies.TryGetValue("refreshToken", out var refreshToken)
+            && !string.IsNullOrEmpty(refreshToken)
+        )
+        {
+            await _refreshTokenService.RevokeChainAsync(
+                userId,
+                refreshToken,
+                "user_logout",
+                cancellationToken
+            );
+        }
+
+        // Delete refresh token cookie
+        Response.Cookies.Delete(
+            "refreshToken",
+            new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = true,
+                SameSite = SameSiteMode.Lax,
+                Path = "/",
+            }
+        );
+
+        // Audit log
+        await _auditLogger.LogAsync(
+            "Logout",
+            userId,
+            sessionId: null,
+            promptId: null,
+            metadata: new { },
+            ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            ct: cancellationToken
+        );
+
+        _logger.LogInformation("User {UserId} logged out", userId);
+
+        return Ok(new { message = "Logged out successfully" });
+    }
+
+    /// <summary>
+    /// Request password reset - FR-011
+    /// Returns 202 for both existing and non-existing emails (no user enumeration)
+    /// </summary>
+    [HttpPost("request-password-reset")]
+    [AllowAnonymous]
+    public async Task<IActionResult> RequestPasswordReset(
+        [FromBody] PromptVault.Contracts.Auth.Requests.RequestPasswordResetRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var (success, rateLimited, retryAfter) =
+            await _passwordResetService.RequestPasswordResetAsync(request.Email, cancellationToken);
+
+        if (rateLimited)
+        {
+            Response.Headers.Append(
+                "Retry-After",
+                ((int)(retryAfter!.Value - DateTime.UtcNow).TotalSeconds).ToString()
+            );
+            return StatusCode(
+                429,
+                new
+                {
+                    message = "Too many password reset requests. Please try again later.",
+                    retryAfter = retryAfter.Value,
+                }
+            );
+        }
+
+        // Always return 202 (no user enumeration)
+        return Accepted(
+            new
+            {
+                message = "If an account exists with that email, a password reset link has been sent.",
+            }
+        );
+    }
+
+    /// <summary>
+    /// Confirm password reset with token and new password - FR-011
+    /// </summary>
+    [HttpPost("confirm-password-reset")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ConfirmPasswordReset(
+        [FromBody] PromptVault.Contracts.Auth.Requests.ConfirmPasswordResetRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var (success, errorCode, errorMessage) =
+            await _passwordResetService.ConfirmPasswordResetAsync(
+                request.Token,
+                request.NewPassword,
+                cancellationToken
+            );
+
+        if (!success)
+        {
+            return BadRequest(new { errorCode, message = errorMessage });
+        }
+
+        return Ok(
+            new
+            {
+                message = "Password has been reset successfully. You can now login with your new password.",
+            }
+        );
+    }
+
+    /// <summary>
+    /// Helper method to set refresh token in HttpOnly cookie
+    /// </summary>
+    private void SetRefreshTokenCookie(string refreshToken)
+    {
+        var cookieOptions = new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true, // Requires HTTPS in production
+            SameSite = SameSiteMode.Lax,
+            Expires = DateTimeOffset.UtcNow.AddDays(30), // Match refresh token lifetime
+            Path = "/",
+        };
+
+        Response.Cookies.Append("refreshToken", refreshToken, cookieOptions);
+    }
+}

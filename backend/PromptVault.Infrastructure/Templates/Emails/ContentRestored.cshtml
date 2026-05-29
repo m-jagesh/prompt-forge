@@ -1,0 +1,81 @@
+@model PromptVault.Application.DTOs.ContentRestoredModel
+
+<h2>✅ Your @Model.ContentType.ToUpper() Has Been Restored</h2>
+
+<p>
+    Hi @Model.UserName,
+</p>
+
+<p>
+    Good news! Your @Model.ContentType "<strong>@Model.ContentTitle</strong>" has been reviewed and restored to PromptVault.
+</p>
+
+<div style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 20px; margin: 25px 0; border-radius: 6px;">
+    <p style="margin: 0 0 10px 0; font-size: 16px; color: #166534; font-weight: 600;">
+        ✅ Status: Restored
+    </p>
+    <p style="margin: 0; color: #16a34a; font-size: 14px; line-height: 1.6;">
+        @Model.RestorationReason
+    </p>
+</div>
+
+<p>
+    Your @Model.ContentType is now visible to the community and fully accessible. 
+    @(Model.ContentType == "prompt" 
+        ? "Users can view, rate, and comment on your prompt again." 
+        : "Your comment is now visible on the prompt.")
+</p>
+
+<div class="text-center">
+    <a href="@Model.ContentUrl" class="button">View Your @Model.ContentType.ToUpper()</a>
+</div>
+
+<hr class="divider" />
+
+<p>
+    <strong>What happens now:</strong>
+</p>
+
+<ul style="color: #4b5563; line-height: 1.8; margin-left: 20px;">
+    <li>Your @Model.ContentType is immediately visible to all users</li>
+    <li>All previous engagement (votes, comments) has been preserved</li>
+    @if (Model.ContentType == "prompt")
+    {
+        <li>Your prompt appears in search results and feeds</li>
+        <li>Users will receive notifications about new activity on your prompt</li>
+    }
+    else
+    {
+        <li>The prompt author will see your comment</li>
+        <li>Other users can reply to your comment</li>
+    }
+</ul>
+
+<p>
+    Thank you for your patience during the review process. We appreciate your contributions to the PromptVault community!
+</p>
+
+<p class="text-muted">
+    Restored on @Model.RestoredAt.ToString("MMMM dd, yyyy 'at' HH:mm") UTC
+</p>
+
+<hr class="divider" />
+
+<p>
+    <strong>Tips for the future:</strong>
+</p>
+
+<ul style="color: #4b5563; line-height: 1.8; margin-left: 20px;">
+    <li>Review our <a href="https://promptvault.com/community-guidelines" style="color: #6366f1;">Community Guidelines</a></li>
+    <li>Ensure your content adds value to the community</li>
+    <li>Be respectful and constructive in all interactions</li>
+</ul>
+
+<p>
+    If you have questions about this restoration, please contact our support team.
+</p>
+
+<p>
+    Happy prompting! 🚀<br>
+    <em>The PromptVault Team</em>
+</p>

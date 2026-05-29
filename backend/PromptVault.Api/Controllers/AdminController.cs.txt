@@ -1,0 +1,404 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using PromptVault.Contracts.Admin.Requests;
+using PromptVault.Contracts.Admin.Responses;
+using PromptVault.Core.Interfaces.Services;
+using PromptVault.Infrastructure.Persistence.Legacy.Entities;
+
+namespace PromptVault.Api.Controllers;
+
+/// <summary>
+/// Admin controller for administrative operations.
+/// Requires Admin role for all endpoints.
+/// </summary>
+[ApiController]
+[Route("api/v1/[controller]")]
+[Authorize(Roles = "Admin")]
+[Produces("application/json")]
+public class AdminController : ControllerBase
+{
+    private readonly UserManager<ApplicationUser> _userManager;
+    private readonly IRoleService _roleService;
+    private readonly ILogger<AdminController> _logger;
+
+    public AdminController(
+        UserManager<ApplicationUser> userManager,
+        IRoleService roleService,
+        ILogger<AdminController> logger
+    )
+    {
+        _userManager = userManager;
+        _roleService = roleService;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Get all users with their roles and profile information.
+    /// </summary>
+    /// <param name="search">Optional search term to filter by email or username</param>
+    /// <param name="page">Page number (1-based)</param>
+    /// <param name="pageSize">Number of items per page (max 100)</param>
+    /// <returns>List of users with role information</returns>
+    /// <response code="200">Returns the list of users</response>
+    /// <response code="401">User is not authenticated</response>
+    /// <response code="403">User does not have Admin role</response>
+    [HttpGet("users")]
+    [ProducesResponseType(typeof(IEnumerable<UserRoleResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<IEnumerable<UserRoleResponse>>> GetUsers(
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20
+    )
+    {
+        _logger.LogInformation(
+            "Admin {UserId} requesting user list (search: {Search}, page: {Page}, pageSize: {PageSize})",
+            User.Identity?.Name,
+            search,
+            page,
+            pageSize
+        );
+
+        // Validate pagination parameters
+        if (page < 1)
+            page = 1;
+        if (pageSize < 1)
+            pageSize = 20;
+        if (pageSize > 100)
+            pageSize = 100;
+
+        // Get all users
+        var users = _userManager.Users.AsQueryable();
+
+        // Apply search filter
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var searchLower = search.ToLower();
+            users = users.Where(u =>
+                (u.Email != null && u.Email.ToLower().Contains(searchLower))
+                || (u.UserName != null && u.UserName.ToLower().Contains(searchLower))
+                || (u.DisplayName != null && u.DisplayName.ToLower().Contains(searchLower))
+            );
+        }
+
+        // Order by creation date (newest first)
+        users = users.OrderByDescending(u => u.EmailVerifiedAt ?? DateTime.MinValue);
+
+        // Apply pagination
+        var skip = (page - 1) * pageSize;
+        var pagedUsers = users.Skip(skip).Take(pageSize).ToList();
+
+        // Get roles for each user
+        var userResponses = new List<UserRoleResponse>();
+        foreach (var user in pagedUsers)
+        {
+            var roles = await _userManager.GetRolesAsync(user);
+            userResponses.Add(
+                new UserRoleResponse
+                {
+                    Id = Guid.Parse(user.Id),
+                    Email = user.Email ?? string.Empty,
+                    UserName = user.UserName ?? string.Empty,
+                    Roles = roles.ToList(),
+                    EmailConfirmed = user.EmailConfirmed,
+                    EmailVerifiedAt = user.EmailVerifiedAt,
+                    LastLoginAt = user.LastLoginAt,
+                }
+            );
+        }
+
+        _logger.LogInformation(
+            "Returning {Count} users for admin {UserId}",
+            userResponses.Count,
+            User.Identity?.Name
+        );
+
+        return Ok(userResponses);
+    }
+
+    /// <summary>
+    /// Get a specific user by ID with their roles and profile information.
+    /// </summary>
+    /// <param name="userId">The unique identifier of the user</param>
+    /// <returns>User details with role information</returns>
+    /// <response code="200">Returns the user details</response>
+    /// <response code="401">User is not authenticated</response>
+    /// <response code="403">User does not have Admin role</response>
+    /// <response code="404">User not found</response>
+    [HttpGet("users/{userId:guid}")]
+    [ProducesResponseType(typeof(UserRoleResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<UserRoleResponse>> GetUserById(Guid userId)
+    {
+        _logger.LogInformation(
+            "Admin {AdminId} requesting user details for {UserId}",
+            User.Identity?.Name,
+            userId
+        );
+
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        if (user == null)
+        {
+            _logger.LogWarning("User {UserId} not found", userId);
+            return NotFound(
+                new ProblemDetails
+                {
+                    Type = "/errors/user-not-found",
+                    Title = "User Not Found",
+                    Status = StatusCodes.Status404NotFound,
+                    Detail = $"User with ID {userId} was not found.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        var roles = await _userManager.GetRolesAsync(user);
+        var response = new UserRoleResponse
+        {
+            Id = Guid.Parse(user.Id),
+            Email = user.Email ?? string.Empty,
+            UserName = user.UserName ?? string.Empty,
+            Roles = roles.ToList(),
+            EmailConfirmed = user.EmailConfirmed,
+            EmailVerifiedAt = user.EmailVerifiedAt,
+            LastLoginAt = user.LastLoginAt,
+        };
+
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// Assign a role to a user.
+    /// </summary>
+    /// <param name="userId">The unique identifier of the user</param>
+    /// <param name="request">The role assignment request containing the role name</param>
+    /// <returns>Role assignment result</returns>
+    /// <response code="200">Role successfully assigned</response>
+    /// <response code="400">Invalid role name or user already has role</response>
+    /// <response code="401">User is not authenticated</response>
+    /// <response code="403">User does not have Admin role</response>
+    /// <response code="404">User not found</response>
+    [HttpPost("users/{userId:guid}/roles")]
+    [ProducesResponseType(typeof(RoleAssignmentResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<RoleAssignmentResponse>> AssignRole(
+        Guid userId,
+        [FromBody] RoleAssignmentRequest request
+    )
+    {
+        // Get actor ID from claims
+        var actorIdString = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrEmpty(actorIdString) || !Guid.TryParse(actorIdString, out var actorId))
+        {
+            return Unauthorized(
+                new ProblemDetails
+                {
+                    Type = "/errors/unauthorized",
+                    Title = "Unauthorized",
+                    Status = StatusCodes.Status401Unauthorized,
+                    Detail = "User ID could not be determined from authentication token.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        _logger.LogInformation(
+            "Admin {ActorId} assigning role {RoleName} to user {UserId}",
+            actorId,
+            request.RoleName,
+            userId
+        );
+
+        // Validate role name
+        var validRoles = new[] { "Admin", "Moderator", "User" };
+        if (!validRoles.Contains(request.RoleName))
+        {
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/invalid-role",
+                    Title = "Invalid Role",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail =
+                        $"Role '{request.RoleName}' is not valid. Valid roles are: {string.Join(", ", validRoles)}",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        var result = await _roleService.AssignRoleAsync(userId, request.RoleName, actorId);
+
+        if (!result.Success)
+        {
+            if (result.ErrorMessage?.Contains("not found") == true)
+            {
+                return NotFound(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/user-not-found",
+                        Title = "User Not Found",
+                        Status = StatusCodes.Status404NotFound,
+                        Detail = result.ErrorMessage,
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/role-assignment-failed",
+                    Title = "Role Assignment Failed",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = result.ErrorMessage ?? "Failed to assign role to user.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Remove a role from a user.
+    /// </summary>
+    /// <param name="userId">The unique identifier of the user</param>
+    /// <param name="roleName">The name of the role to remove</param>
+    /// <returns>Role removal result</returns>
+    /// <response code="200">Role successfully removed</response>
+    /// <response code="400">Invalid request or last admin protection triggered</response>
+    /// <response code="401">User is not authenticated</response>
+    /// <response code="403">User does not have Admin role</response>
+    /// <response code="404">User not found</response>
+    [HttpDelete("users/{userId:guid}/roles/{roleName}")]
+    [ProducesResponseType(typeof(RoleRemovalResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<RoleRemovalResponse>> RemoveRole(Guid userId, string roleName)
+    {
+        // Get actor ID from claims
+        var actorIdString = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrEmpty(actorIdString) || !Guid.TryParse(actorIdString, out var actorId))
+        {
+            return Unauthorized(
+                new ProblemDetails
+                {
+                    Type = "/errors/unauthorized",
+                    Title = "Unauthorized",
+                    Status = StatusCodes.Status401Unauthorized,
+                    Detail = "User ID could not be determined from authentication token.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        _logger.LogInformation(
+            "Admin {ActorId} removing role {RoleName} from user {UserId}",
+            actorId,
+            roleName,
+            userId
+        );
+
+        // Validate role name
+        var validRoles = new[] { "Admin", "Moderator", "User" };
+        if (!validRoles.Contains(roleName))
+        {
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/invalid-role",
+                    Title = "Invalid Role",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail =
+                        $"Role '{roleName}' is not valid. Valid roles are: {string.Join(", ", validRoles)}",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        var result = await _roleService.RemoveRoleAsync(userId, roleName, actorId);
+
+        if (!result.Success)
+        {
+            if (result.ErrorMessage?.Contains("not found") == true)
+            {
+                return NotFound(
+                    new ProblemDetails
+                    {
+                        Type = "/errors/user-not-found",
+                        Title = "User Not Found",
+                        Status = StatusCodes.Status404NotFound,
+                        Detail = result.ErrorMessage,
+                        Instance = HttpContext.Request.Path,
+                    }
+                );
+            }
+
+            // Last admin prevention or other error
+            return BadRequest(
+                new ProblemDetails
+                {
+                    Type = "/errors/role-removal-failed",
+                    Title = "Role Removal Failed",
+                    Status = StatusCodes.Status400BadRequest,
+                    Detail = result.ErrorMessage ?? "Failed to remove role from user.",
+                    Instance = HttpContext.Request.Path,
+                }
+            );
+        }
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Get all available roles with user counts.
+    /// </summary>
+    /// <returns>List of roles with statistics</returns>
+    /// <response code="200">Returns the list of roles</response>
+    /// <response code="401">User is not authenticated</response>
+    /// <response code="403">User does not have Admin role</response>
+    [HttpGet("roles")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult> GetRoles()
+    {
+        _logger.LogInformation("Admin {UserId} requesting role list", User.Identity?.Name);
+
+        var roles = new[] { "Admin", "Moderator", "User" };
+        var roleStats = new List<object>();
+
+        foreach (var roleName in roles)
+        {
+            var usersInRole = await _roleService.GetUsersInRoleAsync(roleName);
+            roleStats.Add(
+                new
+                {
+                    RoleName = roleName,
+                    UserCount = usersInRole.Count,
+                    Description = GetRoleDescription(roleName),
+                }
+            );
+        }
+
+        return Ok(roleStats);
+    }
+
+    private static string GetRoleDescription(string roleName) =>
+        roleName switch
+        {
+            "Admin" => "Full system access including user management and role assignment",
+            "Moderator" => "Can moderate content and access moderation queue",
+            "User" => "Standard user with basic platform access",
+            _ => string.Empty,
+        };
+}

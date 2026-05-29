@@ -1,0 +1,80 @@
+using Microsoft.EntityFrameworkCore;
+using PromptVault.Infrastructure.Persistence;
+using PromptVault.Domain.Aggregates.Bookmarks;
+using PromptVault.Domain.Repositories;
+using PromptVault.Domain.ValueObjects;
+
+namespace PromptVault.Infrastructure.Persistence.Repositories;
+
+/// <summary>
+/// Repository implementation for Bookmark aggregate.
+/// </summary>
+public class BookmarkRepository : IBookmarkRepository
+{
+    private readonly PromptVaultDbContext _context;
+
+    public BookmarkRepository(PromptVaultDbContext context)
+    {
+        _context = context;
+    }
+
+    public async Task<Bookmark> AddAsync(Bookmark bookmark, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            _context.Bookmarks.Add(bookmark);
+            await _context.SaveChangesAsync(cancellationToken);
+            return bookmark;
+        }
+        catch (DbUpdateException ex)
+        {
+            // Handle unique constraint violation (race condition)
+            if (ex.InnerException?.Message.Contains("IX_Bookmarks_UserId_PromptId") == true)
+            {
+                throw new InvalidOperationException("Bookmark already exists for this user and prompt.", ex);
+            }
+            throw;
+        }
+    }
+
+    public async Task<bool> RemoveAsync(BookmarkId bookmarkId, UserId userId, CancellationToken cancellationToken = default)
+    {
+        var bookmark = await _context.Bookmarks
+            .FirstOrDefaultAsync(
+                b => b.Id == bookmarkId && b.UserId == userId,
+                cancellationToken);
+
+        if (bookmark == null)
+        {
+            return false;
+        }
+
+        _context.Bookmarks.Remove(bookmark);
+        await _context.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    public async Task<Bookmark?> GetByIdAsync(BookmarkId bookmarkId, UserId userId, CancellationToken cancellationToken = default)
+    {
+        return await _context.Bookmarks
+            .FirstOrDefaultAsync(
+                b => b.Id == bookmarkId && b.UserId == userId,
+                cancellationToken);
+    }
+
+    public async Task<List<Bookmark>> GetByUserIdAsync(UserId userId, CancellationToken cancellationToken = default)
+    {
+        return await _context.Bookmarks
+            .Where(b => b.UserId == userId)
+            .OrderByDescending(b => b.CreatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<bool> ExistsAsync(UserId userId, PromptId promptId, CancellationToken cancellationToken = default)
+    {
+        return await _context.Bookmarks
+            .AnyAsync(
+                b => b.UserId == userId && b.PromptId == promptId,
+                cancellationToken);
+    }
+}
